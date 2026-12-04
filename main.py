@@ -3,9 +3,11 @@ import argparse
 
 from src.database import initialize_database
 from src.instagram_client import authenticate
+from src.export_ingestion import ingest_export
 
 from inspect_database import main as inspect_db
-
+from inspect_identities import main as inspect_ids
+from inspect_relationships import main as inspect_relationships
 from src.ingestion import (
     ingest_followers,
     ingest_media,
@@ -13,8 +15,13 @@ from src.ingestion import (
     ingest_story_engagement,
     ingest_follower_snapshot
 )
+from inspect_engagement import main as inspect_engagement
+from inspect_unified_engagement import main as inspect_unified_engagement
+from src.identity_resolution import resolve_identities
+
 
 def positive_int(value: str) -> int:
+
     number = int(value)
 
     if number <= 0:
@@ -39,8 +46,14 @@ def parse_args():
             "media",
             "post-engagement",
             "story-engagement",
+            "import-export",
+            "inspect-identities",
+            "resolve-identities",
             "all",
-            "inspect"
+            "inspect",
+            "inspect-relationships",
+            "inspect-engagement",
+            "inspect-unified-engagement"
         ],
         help="Pipeline component to execute"
     )
@@ -77,10 +90,50 @@ def main():
 
     initialize_database()
 
-    # Local inspection does not require authentication
+    # ----------------------------------------
+    # LOCAL OPERATIONS
+    # No Instagram authentication required
+    # ----------------------------------------
+
     if args.command == "inspect":
+
         inspect_db()
         return
+
+    if args.command == "import-export":
+
+        ingest_export()
+        return
+
+    if args.command == "inspect-identities":
+
+        inspect_ids()
+        return
+
+    if args.command == "resolve-identities":
+
+        resolve_identities()
+        return
+
+    if args.command == "inspect-relationships":
+
+        inspect_relationships()
+        return
+
+    if args.command == "inspect-engagement":
+
+        inspect_engagement()
+        return
+
+    if args.command == "inspect-unified-engagement":
+
+        inspect_unified_engagement()
+        return
+
+    # ----------------------------------------
+    # REMOTE OPERATIONS
+    # Instagram authentication required
+    # ----------------------------------------
 
     client = authenticate()
 
@@ -112,13 +165,13 @@ def main():
             amount=args.posts
         )
 
-        # Story engagement also discovers active stories
-        if args.command == "media":
+    # Story engagement also discovers active stories
+    if args.command == "media":
 
-            results["Stories"] = ingest_media(
-                client,
-                source="stories"
-            )
+        results["Stories"] = ingest_media(
+            client,
+            source="stories"
+        )
 
     if args.command in ("post-engagement", "all"):
 
@@ -135,9 +188,14 @@ def main():
             ingest_story_engagement(client)
         )
 
+    # ----------------------------------------
+    # EXECUTION SUMMARY
+    # ----------------------------------------
+
     print("\n=== INGESTION SUMMARY ===")
 
     for source, count in results.items():
+
         print(f"{source:<25} {count:>8}")
 
     print("\nPipeline execution complete.")

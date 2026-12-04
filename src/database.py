@@ -155,6 +155,316 @@ def initialize_database() -> None:
         
         CREATE INDEX IF NOT EXISTS idx_snapshot_status
             ON follower_snapshots(status, is_complete);
+            
+        
+        CREATE TABLE IF NOT EXISTS export_batches (
+            batch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            source_checksum TEXT NOT NULL UNIQUE,
+            imported_at TEXT NOT NULL,
+            exported_at TEXT,
+            follower_count INTEGER NOT NULL,
+            following_count INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'RUNNING',
+        
+            CHECK (follower_count >= 0),
+            CHECK (following_count >= 0),
+            CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED'))
+        );
+        
+        CREATE TABLE IF NOT EXISTS export_relationships (
+            relationship_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id INTEGER NOT NULL,
+            username TEXT NOT NULL COLLATE NOCASE,
+            relationship_type TEXT NOT NULL,
+            relationship_at TEXT NOT NULL,
+            profile_url TEXT NOT NULL,
+            source_file TEXT NOT NULL,
+        
+            FOREIGN KEY (batch_id)
+                REFERENCES export_batches(batch_id),
+        
+            UNIQUE (batch_id, username, relationship_type),
+        
+            CHECK (
+                relationship_type IN ('follower', 'following')
+            ),
+        
+            CHECK (length(trim(username)) > 0)
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_export_username
+            ON export_relationships(username);
+        
+        CREATE INDEX IF NOT EXISTS idx_export_batch_type
+            ON export_relationships(batch_id, relationship_type);
+            
+            
+        CREATE TABLE IF NOT EXISTS identity_mappings (
+            mapping_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        
+            batch_id INTEGER NOT NULL,
+            export_username TEXT NOT NULL COLLATE NOCASE,
+        
+            user_id TEXT,
+        
+            resolution_status TEXT NOT NULL,
+            resolution_method TEXT NOT NULL,
+        
+            candidate_count INTEGER NOT NULL,
+            resolved_at TEXT NOT NULL,
+        
+            FOREIGN KEY (batch_id)
+                REFERENCES export_batches(batch_id),
+        
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id),
+        
+            UNIQUE (batch_id, export_username),
+        
+            CHECK (candidate_count >= 0),
+        
+            CHECK (
+                resolution_status IN (
+                    'MATCHED',
+                    'UNMATCHED',
+                    'AMBIGUOUS'
+                )
+            ),
+        
+            CHECK (
+                (
+                    resolution_status = 'MATCHED'
+                    AND user_id IS NOT NULL
+                    AND candidate_count = 1
+                )
+                OR
+                (
+                    resolution_status = 'UNMATCHED'
+                    AND user_id IS NULL
+                    AND candidate_count = 0
+                )
+                OR
+                (
+                    resolution_status = 'AMBIGUOUS'
+                    AND user_id IS NULL
+                    AND candidate_count > 1
+                )
+            )
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_identity_user
+            ON identity_mappings(user_id);
+        
+        CREATE INDEX IF NOT EXISTS idx_identity_status
+            ON identity_mappings(batch_id, resolution_status);
+            
+                
+        CREATE VIEW IF NOT EXISTS v_unified_relationships AS
+        
+        WITH relationships AS (
+        
+            SELECT
+                r.batch_id,
+        
+                LOWER(TRIM(r.username)) AS username,
+        
+                MAX(
+                    CASE
+                        WHEN r.relationship_type = 'follower'
+                        THEN 1 ELSE 0
+                    END
+                ) AS is_follower,
+        
+                MAX(
+                    CASE
+                        WHEN r.relationship_type = 'following'
+                        THEN 1 ELSE 0
+                    END
+                ) AS is_following,
+        
+                MAX(
+                    CASE
+                        WHEN r.relationship_type = 'follower'
+                        THEN r.relationship_at
+                    END
+                ) AS follower_since,
+        
+                MAX(
+                    CASE
+                        WHEN r.relationship_type = 'following'
+                        THEN r.relationship_at
+                    END
+                ) AS following_since
+        
+            FROM export_relationships r
+        
+            JOIN export_batches b
+                ON r.batch_id = b.batch_id
+        
+            WHERE b.status = 'SUCCESS'
+        
+            GROUP BY
+                r.batch_id,
+                LOWER(TRIM(r.username))
+        
+        )
+        
+        SELECT
+            r.batch_id,
+            r.username,
+        
+            m.user_id,
+        
+            r.is_follower,
+            r.is_following,
+        
+            CASE
+                WHEN r.is_follower = 1
+                 AND r.is_following = 1
+                THEN 1
+                ELSE 0
+            END AS is_mutual,
+        
+            CASE
+                WHEN r.is_follower = 1
+                 AND r.is_following = 1
+                THEN 'MUTUAL'
+        
+                WHEN r.is_follower = 1
+                THEN 'FOLLOWER_ONLY'
+        
+                WHEN r.is_following = 1
+                THEN 'FOLLOWING_ONLY'
+            END AS relationship_status,
+        
+            r.follower_since,
+            r.following_since,
+        
+            COALESCE(
+                m.resolution_status,
+                'NOT_PROCESSED'
+            ) AS identity_status,
+        
+            m.candidate_count,
+            m.resolution_method,
+            m.resolved_at,
+        
+            b.imported_at AS export_imported_at,
+            b.exported_at
+        
+        FROM relationships r
+        
+        JOIN export_batches b
+            ON r.batch_id = b.batch_id
+        
+        LEFT JOIN identity_mappings m
+            ON r.batch_id = m.batch_id
+           AND r.username = m.export_username;
+
+        CREATE VIEW IF NOT EXISTS v_engagement_summary AS
+        
+        SELECT
+            user_id,
+        
+            COUNT(*) AS total_engagements,
+        
+            SUM(CASE WHEN engagement_type = 'post_like'
+                THEN 1 ELSE 0 END) AS post_likes,
+        
+            SUM(CASE WHEN engagement_type = 'post_comment'
+                THEN 1 ELSE 0 END) AS post_comments,
+        
+            SUM(CASE WHEN engagement_type = 'story_like'
+                THEN 1 ELSE 0 END) AS story_likes,
+        
+            SUM(CASE WHEN engagement_type = 'story_reply'
+                THEN 1 ELSE 0 END) AS story_replies,
+        
+            COUNT(DISTINCT media_id) AS unique_media_engaged,
+        
+            MIN(first_observed_at) AS first_observed_engagement,
+        
+            MAX(last_observed_at) AS last_observed_engagement,
+        
+            MAX(engaged_at) AS last_known_engagement_at,
+        
+            COUNT(engaged_at) AS timestamped_engagements,
+        
+            SUM(CASE WHEN engaged_at IS NULL
+                THEN 1 ELSE 0 END) AS untimestamped_engagements
+        
+        FROM engagement_events
+        
+        GROUP BY user_id;
+
+        
+        CREATE VIEW IF NOT EXISTS v_unified_engagement AS
+        
+        SELECT
+            r.*,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.total_engagements, 0)
+            END AS total_engagements,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_likes, 0)
+            END AS post_likes,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_comments, 0)
+            END AS post_comments,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.story_likes, 0)
+            END AS story_likes,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.story_replies, 0)
+            END AS story_replies,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.unique_media_engaged, 0)
+            END AS unique_media_engaged,
+        
+            e.first_observed_engagement,
+            e.last_observed_engagement,
+            e.last_known_engagement_at,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.timestamped_engagements, 0)
+            END AS timestamped_engagements,
+        
+            CASE
+                WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.untimestamped_engagements, 0)
+            END AS untimestamped_engagements,
+        
+            CASE
+                WHEN r.identity_status <> 'MATCHED'
+                THEN 'IDENTITY_UNRESOLVED'
+        
+                WHEN COALESCE(e.total_engagements, 0) > 0
+                THEN 'ENGAGEMENT_OBSERVED'
+        
+                ELSE 'NO_ENGAGEMENT_OBSERVED'
+        
+            END AS engagement_evidence_status
+        
+        FROM v_unified_relationships r
+        
+        LEFT JOIN v_engagement_summary e
+            ON r.user_id = e.user_id
+           AND r.identity_status = 'MATCHED';
+
         """)
 
         conn.commit()
