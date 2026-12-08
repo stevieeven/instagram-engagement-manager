@@ -20,7 +20,15 @@ def load_audience(
         ).isoformat()
 
     query = """
-        WITH recent_engagement AS (
+        WITH latest_snapshot AS (
+
+            SELECT MAX(snapshot_id) AS snapshot_id
+            FROM follower_snapshots
+            WHERE status IN ('SUCCESS', 'PARTIAL')
+        
+        ),
+
+        recent_engagement AS (
 
             SELECT
                 e.user_id,
@@ -78,6 +86,13 @@ def load_audience(
             r.follower_since,
             r.following_since,
             r.identity_status,
+            
+            COALESCE(f.is_whitelisted, 0) AS is_whitelisted,
+        
+            CASE
+                WHEN sm.user_id IS NOT NULL THEN 1
+                ELSE 0
+            END AS in_latest_snapshot,
 
             CASE WHEN r.identity_status = 'MATCHED'
                 THEN COALESCE(e.total_engagements, 0)
@@ -114,6 +129,18 @@ def load_audience(
             END AS engagement_evidence_status
 
         FROM v_unified_relationships r
+        
+        LEFT JOIN followers f
+        ON r.user_id = f.user_id
+        AND r.identity_status = 'MATCHED'
+    
+        LEFT JOIN follower_snapshot_members sm
+        ON r.user_id = sm.user_id
+        AND r.identity_status = 'MATCHED'
+        AND sm.snapshot_id = (
+            SELECT snapshot_id
+            FROM latest_snapshot
+        )
 
         LEFT JOIN recent_engagement e
             ON r.user_id = e.user_id
