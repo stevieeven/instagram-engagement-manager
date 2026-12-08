@@ -1,0 +1,188 @@
+
+import sqlite3
+
+import pandas as pd
+
+from src.database import DB_PATH
+
+from datetime import datetime, timedelta, timezone
+
+def load_audience(
+        lookback_days: int | None = 90
+) -> pd.DataFrame:
+
+    cutoff = None
+
+    if lookback_days is not None:
+        cutoff = (
+                datetime.now(timezone.utc)
+                - timedelta(days=lookback_days)
+        ).isoformat()
+
+    query = """
+        WITH recent_engagement AS (
+
+            SELECT
+                e.user_id,
+
+                COUNT(*) AS total_engagements,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'post_like'
+                    THEN 1 ELSE 0
+                END) AS post_likes,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'post_comment'
+                    THEN 1 ELSE 0
+                END) AS post_comments,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'story_like'
+                    THEN 1 ELSE 0
+                END) AS story_likes,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'story_reply'
+                    THEN 1 ELSE 0
+                END) AS story_replies,
+
+                MAX(e.last_observed_at)
+                    AS last_observed_engagement,
+
+                MAX(e.engaged_at)
+                    AS last_known_engagement_at
+
+            FROM engagement_events e
+
+            JOIN media m
+                ON e.media_id = m.media_id
+
+            WHERE (
+                :cutoff IS NULL
+                OR julianday(
+                    COALESCE(e.engaged_at, m.published_at)
+                ) >= julianday(:cutoff)
+            )
+
+            GROUP BY e.user_id
+        )
+
+        SELECT
+            r.username,
+            r.user_id,
+            r.is_follower,
+            r.is_following,
+            r.is_mutual,
+            r.relationship_status,
+            r.follower_since,
+            r.following_since,
+            r.identity_status,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.total_engagements, 0)
+            END AS total_engagements,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_likes, 0)
+            END AS post_likes,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_comments, 0)
+            END AS post_comments,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.story_likes, 0)
+            END AS story_likes,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.story_replies, 0)
+            END AS story_replies,
+
+            e.last_observed_engagement,
+            e.last_known_engagement_at,
+
+            CASE
+                WHEN r.identity_status <> 'MATCHED'
+                    THEN 'IDENTITY_UNRESOLVED'
+
+                WHEN COALESCE(e.total_engagements, 0) > 0
+                    THEN 'ENGAGEMENT_OBSERVED'
+
+                ELSE 'NO_ENGAGEMENT_OBSERVED'
+
+            END AS engagement_evidence_status
+
+        FROM v_unified_relationships r
+
+        LEFT JOIN recent_engagement e
+            ON r.user_id = e.user_id
+            AND r.identity_status = 'MATCHED'
+
+        WHERE r.batch_id = (
+            SELECT MAX(batch_id)
+            FROM export_batches
+            WHERE status = 'SUCCESS'
+        )
+
+        ORDER BY r.username
+    """
+
+    conn = sqlite3.connect(
+        DB_PATH.resolve().as_uri() + "?mode=ro",
+        uri=True
+    )
+
+    try:
+        return pd.read_sql_query(
+            query,
+            conn,
+            params={"cutoff": cutoff}
+        )
+
+    finally:
+        conn.close()
+
+def calculate_metrics(df: pd.DataFrame) -> dict:
+    """
+    Calculate high-level audience metrics.
+    """
+
+    followers = df[df["is_follower"] == 1]
+
+    return {
+        "total_accounts": len(df),
+
+        "followers": int(
+            df["is_follower"].sum()
+        ),
+
+        "following": int(
+            df["is_following"].sum()
+        ),
+
+        "mutual": int(
+            df["is_mutual"].sum()
+        ),
+
+        "engaged_followers": int(
+            (
+                    followers["engagement_evidence_status"]
+                    == "ENGAGEMENT_OBSERVED"
+            ).sum()
+        ),
+
+        "no_engagement_observed": int(
+            (
+                    followers["engagement_evidence_status"]
+                    == "NO_ENGAGEMENT_OBSERVED"
+            ).sum()
+        ),
+
+        "unresolved_followers": int(
+            (
+                    followers["engagement_evidence_status"]
+                    == "IDENTITY_UNRESOLVED"
+            ).sum()
+        )
+    }
