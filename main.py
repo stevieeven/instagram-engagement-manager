@@ -18,6 +18,7 @@ from src.ingestion import (
 from inspect_engagement import main as inspect_engagement
 from inspect_unified_engagement import main as inspect_unified_engagement
 from src.identity_resolution import resolve_identities
+from src.refresh import refresh_audience
 
 
 def positive_int(value: str) -> int:
@@ -53,7 +54,8 @@ def parse_args():
             "inspect",
             "inspect-relationships",
             "inspect-engagement",
-            "inspect-unified-engagement"
+            "inspect-unified-engagement",
+            "refresh"
         ],
         help="Pipeline component to execute"
     )
@@ -61,25 +63,43 @@ def parse_args():
     parser.add_argument(
         "--followers",
         type=positive_int,
-        default=20,
+        default=0,
         help="Number of followers to retrieve"
     )
 
     parser.add_argument(
         "--posts",
         type=positive_int,
-        default=5,
+        default=0,
         help="Number of posts to retrieve"
     )
 
     parser.add_argument(
         "--engagement-posts",
         type=positive_int,
-        default=1,
+        default=0,
         help="Number of posts to collect engagement for"
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+
+    if args.followers is None:
+
+        args.followers = (
+            800 if args.command == "refresh" else 20
+        )
+
+    if args.posts is None:
+
+        args.posts = 5
+
+    if args.engagement_posts is None:
+
+        args.engagement_posts = (
+            3 if args.command == "refresh" else 1
+        )
+
+    return args
 
 
 def main():
@@ -134,6 +154,16 @@ def main():
     # REMOTE OPERATIONS
     # Instagram authentication required
     # ----------------------------------------
+
+    if args.command == "refresh":
+
+        refresh_audience(
+            followers=args.followers,
+            posts=args.posts,
+            engagement_posts=args.engagement_posts,
+        )
+
+    return
 
     client = authenticate()
 

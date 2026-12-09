@@ -32,6 +32,14 @@ from src.review_analytics import (
     calculate_review_metrics,
 )
 
+from threading import Lock
+
+from src.refresh import refresh_audience
+
+from src.instagram_client import (
+    authenticate_existing_session,
+)
+
 
 # --------------------------------------------------
 # Application configuration
@@ -171,7 +179,10 @@ def get_audience(lookback_days):
 
     return load_audience(lookback_days)
 
+@st.cache_resource
+def get_refresh_lock():
 
+    return Lock()
 # --------------------------------------------------
 # Audience overview
 # --------------------------------------------------
@@ -1293,6 +1304,274 @@ def render_review_studio(df, lookback_days):
         "Review decisions are stored locally. "
         "No Instagram relationships are modified."
     )
+
+def render_refresh_controls():
+
+    st.sidebar.divider()
+
+    st.sidebar.header("Data Management")
+
+    st.sidebar.caption(
+        "Refresh audience observations and "
+        "available engagement data."
+    )
+
+    stages = [
+        "Prerequisite validation",
+        "Authentication",
+        "Follower snapshot",
+        "Media ingestion",
+        "Post engagement",
+        "Story engagement",
+        "Identity resolution",
+        "Database validation",
+    ]
+
+    with st.sidebar.expander(
+            "Refresh Configuration",
+            expanded=False,
+    ):
+
+        follower_limit = st.number_input(
+            "Follower limit",
+            min_value=1,
+            value=800,
+            step=50,
+            key="refresh_follower_limit",
+        )
+
+        post_limit = st.number_input(
+            "Recent posts",
+            min_value=1,
+            value=5,
+            step=1,
+            key="refresh_post_limit",
+        )
+
+        engagement_limit = st.number_input(
+            "Posts for engagement",
+            min_value=1,
+            value=3,
+            step=1,
+            key="refresh_engagement_limit",
+        )
+
+    st.sidebar.caption(
+        "A refresh contacts Instagram using "
+        "your existing saved session."
+    )
+
+    refresh_requested = st.sidebar.button(
+        "Refresh Audience",
+        type="primary",
+        width="stretch",
+        key="refresh_audience_button",
+    )
+
+    if refresh_requested:
+
+        lock = get_refresh_lock()
+
+        acquired = lock.acquire(
+            blocking=False
+        )
+
+        if not acquired:
+
+            st.sidebar.warning(
+                "An audience refresh is "
+                "already running."
+            )
+
+            return
+
+        try:
+
+            progress_bar = st.sidebar.progress(
+                0.0,
+                text="Starting refresh...",
+            )
+
+            status_container = st.sidebar.empty()
+
+            stage_results = {}
+
+            def update_progress(
+                    stage,
+                    status,
+                    elapsed,
+            ):
+
+                stage_results[stage] = {
+                    "status": status,
+                    "elapsed": elapsed,
+                }
+
+                completed = sum(
+                    result["status"] == "SUCCESS"
+                    for result in stage_results.values()
+                )
+
+                progress_bar.progress(
+                    completed / len(stages),
+                    text=f"{stage}: {status}",
+                    )
+
+                lines = []
+
+                for stage_name in stages:
+
+                    result = stage_results.get(
+                        stage_name
+                    )
+
+                    if result is None:
+
+                        lines.append(
+                            f"- {stage_name}: Waiting"
+                        )
+
+                    elif result["status"] == "RUNNING":
+
+                        lines.append(
+                            f"- {stage_name}: Running"
+                        )
+
+                    elif result["status"] == "SUCCESS":
+
+                        lines.append(
+                            f'- {stage_name}: Complete '
+                            f'({result["elapsed"]:.2f}s)'
+                        )
+
+                    else:
+
+                        lines.append(
+                            f"- {stage_name}: Failed"
+                        )
+
+                status_container.markdown(
+                    "\n".join(lines)
+                )
+
+            results = refresh_audience(
+                followers=int(follower_limit),
+                posts=int(post_limit),
+                engagement_posts=int(
+                    engagement_limit
+                ),
+                progress_callback=update_progress,
+                authentication_provider=(
+                    authenticate_existing_session
+                ),
+            )
+
+            st.session_state[
+                "last_refresh_results"
+            ] = results
+
+            st.session_state[
+                "last_refresh_status"
+            ] = "SUCCESS"
+
+            st.session_state.pop(
+                "last_refresh_error",
+                None,
+            )
+
+        except Exception as exc:
+
+            st.session_state[
+                "last_refresh_status"
+            ] = "FAILED"
+
+            st.session_state[
+                "last_refresh_error"
+            ] = str(exc)
+
+        finally:
+
+            get_audience.clear()
+
+            lock.release()
+
+        st.rerun()
+
+    # Display the latest refresh outcome.
+
+    refresh_status = st.session_state.get(
+        "last_refresh_status"
+    )
+
+    if refresh_status == "SUCCESS":
+
+        st.sidebar.success(
+            "Audience refresh completed."
+        )
+
+        results = st.session_state.get(
+            "last_refresh_results",
+            {},
+        )
+
+        with st.sidebar.expander(
+                "Last Refresh Summary",
+                expanded=True,
+        ):
+
+            st.metric(
+                "Execution Time",
+                f'{results["duration_seconds"]:.2f}s',
+            )
+
+            st.metric(
+                "Followers Retrieved",
+                results["followers_retrieved"],
+            )
+
+            st.metric(
+                "Posts Retrieved",
+                results["posts_retrieved"],
+            )
+
+            st.metric(
+                "Post Engagements Retrieved",
+                results[
+                    "post_engagements_retrieved"
+                ],
+            )
+
+            st.metric(
+                "Story Engagements Retrieved",
+                results[
+                    "story_engagements_retrieved"
+                ],
+            )
+
+    elif refresh_status == "FAILED":
+
+        st.sidebar.error(
+            "Audience refresh failed."
+        )
+
+        st.sidebar.caption(
+            st.session_state.get(
+                "last_refresh_error",
+                "Unknown error",
+            )
+        )
+
+        st.sidebar.warning(
+            "Previously completed stages may "
+            "have committed data. Inspect the "
+            "failure before attempting another "
+            "refresh."
+        )
+
+    st.sidebar.caption(
+        "Refresh operations do not modify "
+        "Instagram relationships."
+    )
 def main():
 
     st.title("Audience Curation")
@@ -1333,9 +1612,13 @@ def main():
         "Historical collection is incomplete."
     )
 
-    if st.button("Refresh data"):
+    if st.sidebar.button(
+            "Reload Local Data"
+    ):
 
-        st.cache_data.clear()
+        get_audience.clear()
+
+    render_refresh_controls()
 
     try:
 
@@ -1385,7 +1668,7 @@ def main():
             df,
             lookback_days,
         )
-        
+
     st.divider()
 
     st.caption(

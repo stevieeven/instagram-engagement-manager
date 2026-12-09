@@ -39,3 +39,26 @@ def authenticate() -> Client:
         print("Instagram session saved successfully.")
 
     return client
+
+def authenticate_existing_session() -> Client:
+    """
+    Authenticate using a saved session without
+    prompting for credentials.
+    """
+
+    if not SESSION_FILE.exists():
+
+        raise RuntimeError(
+            "No saved Instagram session found. "
+            "Establish a session using the CLI first."
+        )
+
+    client = Client()
+
+    print("Loading existing Instagram session...")
+
+    client.load_settings(SESSION_FILE)
+
+    client.account_info()
+
+    return client
