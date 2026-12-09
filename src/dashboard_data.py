@@ -87,6 +87,14 @@ def load_audience(
             r.following_since,
             r.identity_status,
             
+            COALESCE(rd.decision, 'PENDING') AS review_decision,
+
+            COALESCE(rd.notes, '') AS review_notes,
+            
+            rd.created_at AS review_created_at,
+            
+            rd.updated_at AS review_updated_at,
+            
             COALESCE(f.is_whitelisted, 0) AS is_whitelisted,
         
             CASE
@@ -129,6 +137,11 @@ def load_audience(
             END AS engagement_evidence_status
 
         FROM v_unified_relationships r
+        
+        LEFT JOIN review_decisions rd
+        ON r.user_id = rd.user_id
+        AND r.identity_status = 'MATCHED'
+        AND r.is_follower = 1
         
         LEFT JOIN followers f
         ON r.user_id = f.user_id

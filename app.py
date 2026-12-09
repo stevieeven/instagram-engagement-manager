@@ -21,6 +21,17 @@ from src.whitelist import (
     get_whitelisted_accounts,
 )
 
+from src.review import (
+    ReviewDecision,
+    save_review_decision,
+    reset_review_decision,
+)
+
+from src.review_analytics import (
+    get_review_queue,
+    calculate_review_metrics,
+)
+
 
 # --------------------------------------------------
 # Application configuration
@@ -66,6 +77,12 @@ CURATION_LABELS = {
     "UNKNOWN": "Unknown",
 }
 
+REVIEW_LABELS = {
+    "PENDING": "Pending Review",
+    "KEEP": "Keep Account",
+    "REMOVE_CANDIDATE": "Consider Removal",
+    "DEFERRED": "Review Later",
+}
 
 # --------------------------------------------------
 # Visualization utilities
@@ -639,6 +656,28 @@ def render_whitelist_management(classified):
             "No Instagram relationships are modified."
         )
 
+def get_curation_policy(lookback_days):
+
+    return ClassificationPolicy(
+        lookback_days=lookback_days,
+
+        new_follower_grace_days=int(
+            st.session_state.get("grace_days", 14)
+        ),
+
+        protect_mutual_relationships=(
+            st.session_state.get(
+                "protect_mutuals", True
+            )
+        ),
+
+        protect_whitelisted_accounts=(
+            st.session_state.get(
+                "protect_whitelist", True
+            )
+        ),
+    )
+
 def render_curation_studio(df, lookback_days):
 
     st.subheader("Curation Studio")
@@ -697,12 +736,7 @@ def render_curation_studio(df, lookback_days):
                 "are always excluded from review eligibility."
             )
 
-    policy = ClassificationPolicy(
-        lookback_days=lookback_days,
-        new_follower_grace_days=int(grace_days),
-        protect_mutual_relationships=protect_mutuals,
-        protect_whitelisted_accounts=protect_whitelist,
-    )
+    policy = get_curation_policy(lookback_days)
 
     classified = classify_audience(
         df,
@@ -944,7 +978,321 @@ def render_curation_studio(df, lookback_days):
 # --------------------------------------------------
 # Main application
 # --------------------------------------------------
+def render_review_studio(df, lookback_days):
 
+    st.subheader("Audience Review Studio")
+
+    st.caption(
+        "Intentionally curate your audience, "
+        "one connection at a time."
+    )
+
+    if lookback_days is None:
+
+        st.info(
+            "Select a specific engagement period "
+            "to begin reviewing accounts."
+        )
+
+        return
+
+    message = st.session_state.pop(
+        "review_message", None
+    )
+
+    if message:
+        st.success(message)
+
+    # Apply the shared curation policy.
+
+    policy = get_curation_policy(lookback_days)
+
+    classified = classify_audience(
+        df,
+        policy=policy,
+    )
+
+    queue = get_review_queue(classified)
+
+    metrics = calculate_review_metrics(classified)
+
+    # Review progress metrics.
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Pending Review",
+        metrics["pending"],
+    )
+
+    col2.metric(
+        "Keep",
+        metrics["keep"],
+    )
+
+    col3.metric(
+        "Consider Removal",
+        metrics["remove_candidates"],
+    )
+
+    col4.metric(
+        "Deferred",
+        metrics["deferred"],
+    )
+
+    st.progress(
+        metrics["progress_pct"] / 100,
+        text=(
+            f'{metrics["reviewed"]} of '
+            f'{metrics["total_candidates"]} '
+            f'completed reviews '
+            f'({metrics["progress_pct"]:.1f}%)'
+        ),
+        )
+
+    st.caption(
+        "Deferred accounts remain incomplete "
+        "until a final review decision is made."
+    )
+
+    st.divider()
+
+    # Review queue filtering.
+
+    st.subheader("Review Queue")
+
+    filter_options = {
+        "Pending Review": "PENDING",
+        "Keep": "KEEP",
+        "Consider Removal": "REMOVE_CANDIDATE",
+        "Deferred": "DEFERRED",
+        "All Review Candidates": None,
+    }
+
+    filter_col, search_col = st.columns(2)
+
+    with filter_col:
+
+        selected_filter = st.selectbox(
+            "Review status",
+            list(filter_options.keys()),
+            key="review_status_filter",
+        )
+
+    with search_col:
+
+        search = st.text_input(
+            "Search username",
+            key="review_username_search",
+        )
+
+    filtered = queue.copy()
+
+    decision_filter = filter_options[
+        selected_filter
+    ]
+
+    if decision_filter is not None:
+
+        filtered = filtered[
+            filtered["review_decision"]
+            == decision_filter
+            ]
+
+    if search:
+
+        filtered = filtered[
+            filtered["username"].str.contains(
+                search,
+                case=False,
+                regex=False,
+                na=False,
+            )
+        ]
+
+    filtered = filtered.sort_values("username")
+
+    st.caption(
+        f"{len(filtered):,} matching accounts"
+    )
+
+    if filtered.empty:
+
+        st.info(
+            "No accounts match the current "
+            "review filters."
+        )
+
+        return
+
+    # Account selection.
+
+    account_options = {
+        str(row["user_id"]): row["username"]
+        for _, row in filtered.iterrows()
+    }
+
+    account_ids = list(account_options.keys())
+
+    selected_id = st.selectbox(
+        "Select account",
+        options=account_ids,
+        format_func=lambda user_id: (
+            account_options[user_id]
+        ),
+        key="review_account_selector",
+    )
+
+    account = filtered[
+        filtered["user_id"].astype(str)
+        == selected_id
+        ].iloc[0]
+
+    username = account["username"]
+
+    st.divider()
+
+    # Individual account review.
+
+    st.subheader(f"@{username}")
+
+    st.link_button(
+        "Open Instagram Profile",
+        f"https://www.instagram.com/{username}/",
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Observed Engagements",
+        int(account["total_engagements"]),
+    )
+
+    col2.metric(
+        "Post Likes",
+        int(account["post_likes"]),
+    )
+
+    col3.metric(
+        "Story Likes",
+        int(account["story_likes"]),
+    )
+
+    st.caption(
+        f'Follower since: {account["follower_since"]}'
+    )
+
+    st.caption(
+        f'Classification: {account["curation_reason"]}'
+    )
+
+    st.info(
+        "No observed engagement does not "
+        "necessarily establish inactivity."
+    )
+
+    # Persistent review form.
+
+    decision_values = [
+        decision.value
+        for decision in ReviewDecision
+    ]
+
+    current_decision = account["review_decision"]
+
+    with st.form(
+            key=f"review_form_{selected_id}"
+    ):
+
+        selected_decision = st.radio(
+            "Review decision",
+            options=decision_values,
+
+            index=decision_values.index(
+                current_decision
+            ),
+
+            format_func=lambda value: (
+                REVIEW_LABELS[value]
+            ),
+        )
+
+        notes = st.text_area(
+            "Optional review notes",
+            value=account["review_notes"],
+            placeholder=(
+                "Add context for your decision..."
+            ),
+        )
+
+        submitted = st.form_submit_button(
+            "Save Review Decision",
+            type="primary",
+        )
+
+    if submitted:
+
+        try:
+
+            save_review_decision(
+                user_id=selected_id,
+                decision=selected_decision,
+                notes=notes,
+            )
+
+        except Exception as exc:
+
+            st.error(
+                f"Unable to save decision: {exc}"
+            )
+
+        else:
+
+            st.session_state["review_message"] = (
+                f"Saved review for @{username}: "
+                f"{REVIEW_LABELS[selected_decision]}"
+            )
+
+            get_audience.clear()
+
+            st.rerun()
+
+    # Reset a previously saved decision.
+
+    if account["review_created_at"] is not None:
+
+        if st.button(
+                "Reset to Pending",
+                key=f"reset_review_{selected_id}",
+        ):
+
+            try:
+
+                reset_review_decision(selected_id)
+
+            except Exception as exc:
+
+                st.error(
+                    f"Unable to reset decision: {exc}"
+                )
+
+            else:
+
+                st.session_state[
+                    "review_message"
+                ] = (
+                    f"Reset @{username} "
+                    "to pending review."
+                )
+
+                get_audience.clear()
+
+                st.rerun()
+
+    st.caption(
+        "Review decisions are stored locally. "
+        "No Instagram relationships are modified."
+    )
 def main():
 
     st.title("Audience Curation")
@@ -1009,10 +1357,13 @@ def main():
 
         st.stop()
 
-    overview_tab, curation_tab = st.tabs([
-        "Audience Overview",
-        "Curation Studio",
-    ])
+    overview_tab, curation_tab, review_tab = st.tabs(
+        [
+            "Audience Overview",
+            "Curation Studio",
+            "Review Studio",
+        ]
+    )
 
     with overview_tab:
 
@@ -1028,6 +1379,13 @@ def main():
             lookback_days,
         )
 
+    with review_tab:
+
+        render_review_studio(
+            df,
+            lookback_days,
+        )
+        
     st.divider()
 
     st.caption(

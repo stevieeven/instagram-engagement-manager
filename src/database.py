@@ -259,7 +259,33 @@ def initialize_database() -> None:
         CREATE INDEX IF NOT EXISTS idx_identity_status
             ON identity_mappings(batch_id, resolution_status);
             
-                
+        CREATE TABLE IF NOT EXISTS review_decisions (
+            user_id TEXT PRIMARY KEY,
+        
+            decision TEXT NOT NULL DEFAULT 'PENDING',
+        
+            notes TEXT NOT NULL DEFAULT '',
+        
+            created_at TEXT NOT NULL,
+        
+            updated_at TEXT NOT NULL,
+        
+            FOREIGN KEY (user_id)
+                REFERENCES followers(user_id),
+        
+            CHECK (
+                decision IN (
+                    'PENDING',
+                    'KEEP',
+                    'REMOVE_CANDIDATE',
+                    'DEFERRED'
+                )
+            )
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_review_decision
+            ON review_decisions(decision);
+         
         CREATE VIEW IF NOT EXISTS v_unified_relationships AS
         
         WITH relationships AS (
