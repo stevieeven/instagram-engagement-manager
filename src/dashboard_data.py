@@ -86,6 +86,10 @@ def load_audience(
             r.follower_since,
             r.following_since,
             r.identity_status,
+            r.relationship_source,
+            r.membership_status,
+            r.first_seen_at,
+            r.observed_at,
             
             COALESCE(rd.decision, 'PENDING') AS review_decision,
 
@@ -136,7 +140,7 @@ def load_audience(
 
             END AS engagement_evidence_status
 
-        FROM v_unified_relationships r
+        FROM v_reconciled_audience r
         
         LEFT JOIN review_decisions rd
         ON r.user_id = rd.user_id
@@ -224,5 +228,81 @@ def calculate_metrics(df: pd.DataFrame) -> dict:
                     followers["engagement_evidence_status"]
                     == "IDENTITY_UNRESOLVED"
             ).sum()
+        ),
+        "observed_followers": int(
+            (
+                    (df["is_follower"] == 1)
+                    & (df["in_latest_snapshot"] == 1)
+            ).sum()
+        ),
+
+        "unverified_followers": int(
+            (
+                    (df["is_follower"] == 1)
+                    & (df["in_latest_snapshot"] == 0)
+            ).sum()
+        ),
+
+        "live_only_followers": int(
+            (
+                    (df["is_follower"] == 1)
+                    & (df["relationship_source"] == "LIVE_ONLY")
+            ).sum()
+        ),
+
+        "unknown_following_status": int(
+            df["is_following"].isna().sum()
         )
     }
+
+def load_latest_snapshot() -> dict | None:
+    """
+    Retrieve metadata for the latest usable
+    follower snapshot.
+    """
+
+    query = """
+        SELECT
+            snapshot_id,
+            started_at,
+            completed_at,
+            expected_count,
+            retrieved_count,
+            status,
+            is_complete
+        FROM follower_snapshots
+        WHERE status IN ('SUCCESS', 'PARTIAL')
+        ORDER BY snapshot_id DESC
+        LIMIT 1
+    """
+
+    conn = sqlite3.connect(
+        DB_PATH.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        )
+
+    conn.row_factory = sqlite3.Row
+
+    try:
+
+        row = conn.execute(query).fetchone()
+
+        if row is None:
+            return None
+
+        snapshot = dict(row)
+
+        expected = snapshot["expected_count"]
+        retrieved = snapshot["retrieved_count"]
+
+        snapshot["coverage_pct"] = (
+            round(retrieved / expected * 100, 2)
+            if expected is not None and expected > 0
+            else None
+        )
+
+        return snapshot
+
+    finally:
+
+        conn.close()

@@ -485,11 +485,181 @@ def initialize_database() -> None:
         
             END AS engagement_evidence_status
         
-        FROM v_unified_relationships r
+            FROM v_unified_relationships r
+            
+            LEFT JOIN v_engagement_summary e
+                ON r.user_id = e.user_id
+               AND r.identity_status = 'MATCHED';
+               
+            CREATE VIEW IF NOT EXISTS v_reconciled_audience AS
+    
+        WITH latest_export AS (
         
-        LEFT JOIN v_engagement_summary e
-            ON r.user_id = e.user_id
-           AND r.identity_status = 'MATCHED';
+            SELECT MAX(batch_id) AS batch_id
+            FROM export_batches
+            WHERE status = 'SUCCESS'
+        
+        ),
+        
+        latest_snapshot AS (
+        
+            SELECT MAX(snapshot_id) AS snapshot_id
+            FROM follower_snapshots
+            WHERE status IN ('SUCCESS', 'PARTIAL')
+        
+        ),
+        
+        export_relationships AS (
+        
+            SELECT r.*
+            FROM v_unified_relationships r
+            JOIN latest_export b
+                ON r.batch_id = b.batch_id
+        
+        ),
+        
+        live_followers AS (
+        
+            SELECT
+                sm.user_id,
+                u.username,
+                f.first_seen_at,
+                sm.observed_at
+        
+            FROM follower_snapshot_members sm
+        
+            JOIN latest_snapshot s
+                ON sm.snapshot_id = s.snapshot_id
+        
+            JOIN users u
+                ON sm.user_id = u.user_id
+        
+            JOIN followers f
+                ON sm.user_id = f.user_id
+        
+        ),
+        
+        reconciled_export AS (
+        
+            SELECT
+                r.batch_id,
+        
+                COALESCE(u.username, r.username) AS username,
+        
+                r.user_id,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL THEN 1
+                    ELSE r.is_follower
+                END AS is_follower,
+        
+                r.is_following,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL
+                         AND r.is_following = 1 THEN 1
+                    ELSE r.is_mutual
+                END AS is_mutual,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL
+                         AND r.is_following = 1 THEN 'MUTUAL'
+                    WHEN lf.user_id IS NOT NULL
+                         THEN 'FOLLOWER_ONLY'
+                    ELSE r.relationship_status
+                END AS relationship_status,
+        
+                r.follower_since,
+                r.following_since,
+                r.identity_status,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL
+                        THEN 'EXPORT_AND_LIVE'
+                    ELSE 'EXPORT_ONLY'
+                END AS relationship_source,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL
+                        THEN 'OBSERVED'
+                    WHEN r.is_follower = 1
+                        THEN 'UNVERIFIED'
+                    ELSE 'NOT_OBSERVED'
+                END AS membership_status,
+        
+                CASE
+                    WHEN lf.user_id IS NOT NULL THEN 1
+                    ELSE 0
+                END AS in_latest_snapshot,
+        
+                lf.first_seen_at,
+                lf.observed_at
+        
+            FROM export_relationships r
+        
+            LEFT JOIN live_followers lf
+                ON r.user_id = lf.user_id
+                AND r.identity_status = 'MATCHED'
+        
+            LEFT JOIN users u
+                ON r.user_id = u.user_id
+                AND r.identity_status = 'MATCHED'
+        
+        ),
+        
+        live_only AS (
+        
+            SELECT
+                b.batch_id,
+                lf.username,
+                lf.user_id,
+        
+                1 AS is_follower,
+        
+                NULL AS is_following,
+                NULL AS is_mutual,
+        
+                'FOLLOWER_RELATIONSHIP_UNKNOWN'
+                    AS relationship_status,
+        
+                NULL AS follower_since,
+                NULL AS following_since,
+        
+                'MATCHED' AS identity_status,
+        
+                'LIVE_ONLY' AS relationship_source,
+        
+                'OBSERVED' AS membership_status,
+        
+                1 AS in_latest_snapshot,
+        
+                lf.first_seen_at,
+                lf.observed_at
+        
+            FROM live_followers lf
+        
+            CROSS JOIN latest_export b
+        
+            WHERE NOT EXISTS (
+        
+                SELECT 1
+        
+                FROM export_relationships r
+        
+                WHERE r.user_id = lf.user_id
+                  AND r.identity_status = 'MATCHED'
+        
+            )
+        
+        )
+        
+        SELECT *
+        FROM reconciled_export
+        
+        UNION ALL
+        
+        SELECT *
+        FROM live_only;
 
         """)
 
@@ -497,6 +667,8 @@ def initialize_database() -> None:
 
         print("Database initialized successfully.")
         print(f"Database location: {DB_PATH}")
+
+
 
     finally:
         conn.close()

@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 from src.dashboard_data import (
     load_audience,
     calculate_metrics,
+    load_latest_snapshot,
 )
 
 from src.classification_policy import ClassificationPolicy
@@ -65,10 +66,26 @@ NEON_PALETTE = [
 
 
 RELATIONSHIP_LABELS = {
-    "MUTUAL": "Mutual",
+    "MUTUAL": "Mutual Connection",
     "FOLLOWER_ONLY": "Follower Only",
     "FOLLOWING_ONLY": "Following Only",
+    "FOLLOWER_RELATIONSHIP_UNKNOWN": (
+        "Follower - Relationship Unknown"
+    )
 }
+
+RELATIONSHIP_SOURCE_LABELS = {
+    "EXPORT_AND_LIVE": "Export + Live",
+    "EXPORT_ONLY": "Export Only",
+    "LIVE_ONLY": "Live Only",
+}
+
+MEMBERSHIP_LABELS = {
+    "OBSERVED": "Observed",
+    "UNVERIFIED": "Unverified",
+    "NOT_OBSERVED": "Not Observed",
+}
+
 
 
 ENGAGEMENT_LABELS = {
@@ -187,35 +204,207 @@ def get_refresh_lock():
 # Audience overview
 # --------------------------------------------------
 
-def render_audience_overview(df, selected_period):
+def render_snapshot_coverage():
 
-    metrics = calculate_metrics(df)
+    st.subheader("Follower Snapshot Coverage")
 
-    st.subheader("Audience Overview")
+    try:
+
+        snapshot = load_latest_snapshot()
+
+    except Exception as exc:
+
+        st.warning(
+            f"Unable to retrieve snapshot metadata: {exc}"
+        )
+
+        return
+
+    if snapshot is None:
+
+        st.info(
+            "No follower snapshot is available."
+        )
+
+        return
+
+    coverage = snapshot["coverage_pct"]
+    expected = snapshot["expected_count"]
+    retrieved = snapshot["retrieved_count"]
 
     col1, col2, col3, col4 = st.columns(4)
 
     col1.metric(
-        "Followers",
-        metrics["followers"],
+        "Coverage",
+        f"{coverage:.2f}%"
+        if coverage is not None
+        else "Unknown",
     )
 
     col2.metric(
-        "Following",
-        metrics["following"],
+        "Retrieved",
+        f"{retrieved:,}",
     )
 
     col3.metric(
-        "Mutual Connections",
-        metrics["mutual"],
+        "Expected",
+        f"{expected:,}"
+        if expected is not None
+        else "Unknown",
     )
 
     col4.metric(
-        "Unique Accounts",
-        metrics["total_accounts"],
+        "Snapshot Status",
+        "Complete"
+        if snapshot["is_complete"]
+        else "Partial",
+    )
+
+    if coverage is not None:
+
+        st.progress(
+            min(max(coverage / 100, 0.0), 1.0),
+            text=(
+                f"{retrieved:,} followers retrieved "
+                f"out of {expected:,} expected"
+            ),
+        )
+
+    st.caption(
+        f'Snapshot #{snapshot["snapshot_id"]} | '
+        f'Completed: {snapshot["completed_at"]}'
+    )
+
+    if not snapshot["is_complete"]:
+
+        st.caption(
+            "This snapshot is partial. Accounts absent "
+            "from the snapshot are not necessarily "
+            "former followers."
+        )
+
+def render_audience_overview(df, selected_period):
+
+    metrics = calculate_metrics(df)
+
+    followers = df[
+        df["is_follower"] == 1
+        ]
+
+    st.subheader("Audience Overview")
+
+    st.caption(
+        "Understand your audience through "
+        "historical and live observations."
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Observed Followers",
+        f'{metrics["observed_followers"]:,}',
+        help="Followers retrieved in the latest snapshot.",
+    )
+
+    col2.metric(
+        "Audience Records",
+        f'{metrics["total_accounts"]:,}',
+        help="Combined export and live audience records.",
+    )
+
+    col3.metric(
+        "Following",
+        f'{metrics["following"]:,}',
+        help="Following relationships from the export.",
+    )
+
+    col4.metric(
+        "Mutual Connections",
+        f'{metrics["mutual"]:,}',
+        help="Mutual relationships based on export evidence.",
+    )
+
+    st.caption(
+        "Following and mutual relationship counts "
+        "are based on historical export evidence."
     )
 
     st.divider()
+
+    # Snapshot quality
+
+    render_snapshot_coverage()
+
+    st.divider()
+
+    # Follower reconciliation
+
+    st.subheader("Follower Reconciliation")
+
+    matched_count = int(
+        (
+                followers["relationship_source"]
+                == "EXPORT_AND_LIVE"
+        ).sum()
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Combined Followers",
+        f'{metrics["followers"]:,}',
+    )
+
+    col2.metric(
+        "Export + Live",
+        f"{matched_count:,}",
+    )
+
+    col3.metric(
+        "Live Only",
+        f'{metrics["live_only_followers"]:,}',
+    )
+
+    col4.metric(
+        "Unverified",
+        f'{metrics["unverified_followers"]:,}',
+    )
+
+    reconciliation_chart = create_donut_chart(
+        labels=[
+            "Export + Live",
+            "Live Only",
+            "Unverified",
+        ],
+        values=[
+            matched_count,
+            metrics["live_only_followers"],
+            metrics["unverified_followers"],
+        ],
+        colors=[
+            NEON_MAGENTA,
+            ELECTRIC_CYAN,
+            NEUTRAL_GRAY,
+        ],
+        center_label="Follower Records",
+    )
+
+    st.plotly_chart(
+        reconciliation_chart,
+        width="stretch",
+        key="reconciliation_chart",
+        config={"displayModeBar": False},
+    )
+
+    st.caption(
+        "Unverified followers remain in the audience "
+        "dataset but were not observed in the "
+        "latest follower snapshot."
+    )
+
+    st.divider()
+
+    # Engagement metrics
 
     st.subheader("Engagement Insights")
 
@@ -232,7 +421,7 @@ def render_audience_overview(df, selected_period):
     )
 
     col3.metric(
-        "Unknown",
+        "Identity Unresolved",
         metrics["unresolved_followers"],
     )
 
@@ -244,9 +433,15 @@ def render_audience_overview(df, selected_period):
 
     st.divider()
 
+    # Audience composition
+
     st.subheader("Audience Composition")
 
     chart_col1, chart_col2 = st.columns(2)
+
+    relationship_counts = (
+        df["relationship_status"].value_counts()
+    )
 
     with chart_col1:
 
@@ -257,14 +452,23 @@ def render_audience_overview(df, selected_period):
                 "Mutual",
                 "Followers Only",
                 "Following Only",
+                "Relationship Unknown",
             ],
             values=[
-                metrics["mutual"],
-                metrics["followers"] - metrics["mutual"],
-                metrics["following"] - metrics["mutual"],
-                ],
-            colors=NEON_PALETTE,
-            center_label="Accounts",
+                int(relationship_counts.get("MUTUAL", 0)),
+                int(relationship_counts.get("FOLLOWER_ONLY", 0)),
+                int(relationship_counts.get("FOLLOWING_ONLY", 0)),
+                int(relationship_counts.get(
+                    "FOLLOWER_RELATIONSHIP_UNKNOWN", 0
+                )),
+            ],
+            colors=[
+                NEON_MAGENTA,
+                ELECTRIC_CYAN,
+                ACID_LIME,
+                NEUTRAL_GRAY,
+            ],
+            center_label="Audience Records",
         )
 
         st.plotly_chart(
@@ -282,7 +486,7 @@ def render_audience_overview(df, selected_period):
             labels=[
                 "Observed",
                 "Not Observed",
-                "Unknown",
+                "Identity Unresolved",
             ],
             values=[
                 metrics["engaged_followers"],
@@ -294,7 +498,7 @@ def render_audience_overview(df, selected_period):
                 ELECTRIC_CYAN,
                 NEUTRAL_GRAY,
             ],
-            center_label="Followers",
+            center_label="Follower Records",
         )
 
         st.plotly_chart(
@@ -322,87 +526,123 @@ def render_audience_directory(df):
 
     st.subheader("Explore Your Audience")
 
-    col1, col2, col3 = st.columns(3)
+    relationship_options = {
+        "All Accounts": None,
+        "Followers": ("is_follower", 1),
+        "Following": ("is_following", 1),
+        "Mutual Connections": ("is_mutual", 1),
+        "Followers Only": (
+            "relationship_status", "FOLLOWER_ONLY"
+        ),
+        "Following Only": (
+            "relationship_status", "FOLLOWING_ONLY"
+        ),
+        "Relationship Unknown": (
+            "relationship_status",
+            "FOLLOWER_RELATIONSHIP_UNKNOWN",
+        ),
+    }
+
+    engagement_options = {
+        "All": None,
+        "Engagement Observed": "ENGAGEMENT_OBSERVED",
+        "No Engagement Observed": "NO_ENGAGEMENT_OBSERVED",
+        "Identity Unresolved": "IDENTITY_UNRESOLVED",
+    }
+
+    source_options = {
+        "All Sources": None,
+        "Export + Live": "EXPORT_AND_LIVE",
+        "Export Only": "EXPORT_ONLY",
+        "Live Only": "LIVE_ONLY",
+    }
+
+    membership_options = {
+        "All Membership States": None,
+        "Observed": "OBSERVED",
+        "Unverified": "UNVERIFIED",
+        "Not Observed": "NOT_OBSERVED",
+    }
+
+    col1, col2 = st.columns(2)
 
     with col1:
 
         relationship = st.selectbox(
             "Relationship",
-            [
-                "All Accounts",
-                "Followers",
-                "Following",
-                "Mutual Connections",
-                "Followers Only",
-                "Following Only",
-            ],
+            list(relationship_options.keys()),
             key="overview_relationship",
+        )
+
+        source = st.selectbox(
+            "Relationship Source",
+            list(source_options.keys()),
+            key="overview_source",
         )
 
     with col2:
 
         engagement = st.selectbox(
             "Engagement",
-            [
-                "All",
-                "Engagement Observed",
-                "No Engagement Observed",
-                "Unknown",
-            ],
+            list(engagement_options.keys()),
             key="overview_engagement",
         )
 
-    with col3:
-
-        search = st.text_input(
-            "Search username",
-            placeholder="Enter a username...",
-            key="overview_search",
+        membership = st.selectbox(
+            "Membership Status",
+            list(membership_options.keys()),
+            key="overview_membership",
         )
+
+    search = st.text_input(
+        "Search username",
+        placeholder="Enter a username...",
+        key="overview_search",
+    )
 
     filtered = df.copy()
 
-    if relationship == "Followers":
+    relationship_filter = relationship_options[
+        relationship
+    ]
+
+    if relationship_filter is not None:
+
+        column, value = relationship_filter
 
         filtered = filtered[
-            filtered["is_follower"] == 1
+            filtered[column] == value
             ]
 
-    elif relationship == "Following":
+    engagement_filter = engagement_options[
+        engagement
+    ]
 
-        filtered = filtered[
-            filtered["is_following"] == 1
-            ]
-
-    elif relationship == "Mutual Connections":
-
-        filtered = filtered[
-            filtered["is_mutual"] == 1
-            ]
-
-    elif relationship == "Followers Only":
-
-        filtered = filtered[
-            filtered["relationship_status"] == "FOLLOWER_ONLY"
-            ]
-
-    elif relationship == "Following Only":
-
-        filtered = filtered[
-            filtered["relationship_status"] == "FOLLOWING_ONLY"
-            ]
-
-    engagement_mapping = {
-        "Engagement Observed": "ENGAGEMENT_OBSERVED",
-        "No Engagement Observed": "NO_ENGAGEMENT_OBSERVED",
-        "Unknown": "IDENTITY_UNRESOLVED",
-    }
-
-    if engagement != "All":
+    if engagement_filter is not None:
 
         filtered = filtered[
             filtered["engagement_evidence_status"]
-            == engagement_mapping[engagement]
+            == engagement_filter
+            ]
+
+    source_filter = source_options[source]
+
+    if source_filter is not None:
+
+        filtered = filtered[
+            filtered["relationship_source"]
+            == source_filter
+            ]
+
+    membership_filter = membership_options[
+        membership
+    ]
+
+    if membership_filter is not None:
+
+        filtered = filtered[
+            filtered["membership_status"]
+            == membership_filter
             ]
 
     if search.strip():
@@ -420,6 +660,8 @@ def render_audience_directory(df):
         [
             "username",
             "relationship_status",
+            "relationship_source",
+            "membership_status",
             "total_engagements",
             "post_likes",
             "post_comments",
@@ -433,6 +675,16 @@ def render_audience_directory(df):
         .replace(RELATIONSHIP_LABELS)
     )
 
+    display["relationship_source"] = (
+        display["relationship_source"]
+        .replace(RELATIONSHIP_SOURCE_LABELS)
+    )
+
+    display["membership_status"] = (
+        display["membership_status"]
+        .replace(MEMBERSHIP_LABELS)
+    )
+
     display["engagement_evidence_status"] = (
         display["engagement_evidence_status"]
         .replace(ENGAGEMENT_LABELS)
@@ -441,6 +693,8 @@ def render_audience_directory(df):
     display = display.rename(columns={
         "username": "Username",
         "relationship_status": "Relationship",
+        "relationship_source": "Source",
+        "membership_status": "Membership",
         "total_engagements": "Engagements",
         "post_likes": "Post Likes",
         "post_comments": "Comments",
@@ -449,7 +703,8 @@ def render_audience_directory(df):
     })
 
     st.caption(
-        f"Showing {len(display):,} of {len(df):,} accounts"
+        f"Showing {len(display):,} "
+        f"of {len(df):,} accounts"
     )
 
     st.dataframe(
@@ -458,7 +713,6 @@ def render_audience_directory(df):
         width="stretch",
         height=500,
     )
-
 
 # --------------------------------------------------
 # Curation Studio

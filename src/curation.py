@@ -60,6 +60,12 @@ def classify_follower(
             "Not verified in latest snapshot",
         )
 
+    if pd.isna(row["is_mutual"]):
+        return (
+            CurationStatus.UNKNOWN.value,
+            "Mutual relationship status unknown",
+        )
+
     # New follower protection
     if policy.new_follower_grace_days > 0:
 
