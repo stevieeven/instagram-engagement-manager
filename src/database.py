@@ -285,6 +285,86 @@ def initialize_database() -> None:
         
         CREATE INDEX IF NOT EXISTS idx_review_decision
             ON review_decisions(decision);
+            
+        CREATE TABLE IF NOT EXISTS following (
+
+            user_id TEXT PRIMARY KEY,
+        
+            first_seen_at TEXT NOT NULL,
+        
+            last_seen_at TEXT NOT NULL,
+        
+            is_current INTEGER NOT NULL DEFAULT 1
+                CHECK (is_current IN (0, 1)),
+        
+            is_whitelisted INTEGER NOT NULL DEFAULT 0
+                CHECK (is_whitelisted IN (0, 1)),
+        
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id)
+        
+        );
+        
+        CREATE TABLE IF NOT EXISTS following_snapshots (
+
+            snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        
+            started_at TEXT NOT NULL,
+        
+            completed_at TEXT,
+        
+            expected_count INTEGER
+                CHECK (expected_count >= 0),
+        
+            retrieved_count INTEGER NOT NULL DEFAULT 0
+                CHECK (retrieved_count >= 0),
+        
+            status TEXT NOT NULL DEFAULT 'RUNNING'
+                CHECK (
+                    status IN (
+                        'RUNNING',
+                        'SUCCESS',
+                        'PARTIAL',
+                        'FAILED'
+                    )
+                ),
+        
+            is_complete INTEGER NOT NULL DEFAULT 0
+                CHECK (is_complete IN (0, 1)),
+        
+            error_message TEXT,
+        
+            CHECK (
+                is_complete = 0
+                OR (
+                    status = 'SUCCESS'
+                    AND expected_count IS NOT NULL
+                    AND retrieved_count = expected_count
+                )
+            )
+        
+        );
+        
+        CREATE TABLE IF NOT EXISTS following_snapshot_members (
+
+            snapshot_id INTEGER NOT NULL,
+        
+            user_id TEXT NOT NULL,
+        
+            observed_at TEXT NOT NULL,
+        
+            PRIMARY KEY (
+                snapshot_id,
+                user_id
+            ),
+        
+            FOREIGN KEY (snapshot_id)
+                REFERENCES following_snapshots(snapshot_id),
+        
+            FOREIGN KEY (user_id)
+                REFERENCES following(user_id)
+        
+        );
          
         CREATE VIEW IF NOT EXISTS v_unified_relationships AS
         
@@ -387,6 +467,15 @@ def initialize_database() -> None:
         LEFT JOIN identity_mappings m
             ON r.batch_id = m.batch_id
            AND r.username = m.export_username;
+           
+        CREATE INDEX IF NOT EXISTS idx_following_current
+        ON following(is_current);
+        
+        CREATE INDEX IF NOT EXISTS idx_following_snapshot_status
+        ON following_snapshots(status, snapshot_id);
+        
+        CREATE INDEX IF NOT EXISTS idx_following_snapshot_member_user
+        ON following_snapshot_members(user_id);
 
         CREATE VIEW IF NOT EXISTS v_engagement_summary AS
         
@@ -491,7 +580,7 @@ def initialize_database() -> None:
                 ON r.user_id = e.user_id
                AND r.identity_status = 'MATCHED';
                
-            CREATE VIEW IF NOT EXISTS v_reconciled_audience AS
+        CREATE VIEW IF NOT EXISTS v_reconciled_audience AS
     
         WITH latest_export AS (
         
@@ -660,6 +749,366 @@ def initialize_database() -> None:
         
         SELECT *
         FROM live_only;
+        
+        CREATE VIEW IF NOT EXISTS v_unified_live_relationships AS
+
+            WITH latest_export AS (
+            
+                SELECT MAX(batch_id) AS batch_id
+                FROM export_batches
+                WHERE status = 'SUCCESS'
+            
+            ),
+            
+            latest_follower_snapshot AS (
+            
+                SELECT snapshot_id, is_complete
+                FROM follower_snapshots
+                WHERE status IN ('SUCCESS', 'PARTIAL')
+                ORDER BY snapshot_id DESC
+                LIMIT 1
+            
+            ),
+            
+            latest_following_snapshot AS (
+            
+                SELECT snapshot_id, is_complete
+                FROM following_snapshots
+                WHERE status IN ('SUCCESS', 'PARTIAL')
+                ORDER BY snapshot_id DESC
+                LIMIT 1
+            
+            ),
+            
+            export_relationships AS (
+            
+                SELECT r.*
+            
+                FROM v_unified_relationships r
+            
+                JOIN latest_export b
+                    ON r.batch_id = b.batch_id
+            
+            ),
+            
+            live_followers AS (
+            
+                SELECT
+                    sm.user_id,
+                    sm.observed_at,
+                    f.first_seen_at,
+                    f.is_whitelisted
+            
+                FROM follower_snapshot_members sm
+            
+                JOIN latest_follower_snapshot s
+                    ON sm.snapshot_id = s.snapshot_id
+            
+                JOIN followers f
+                    ON sm.user_id = f.user_id
+            
+            ),
+            
+            live_following AS (
+            
+                SELECT
+                    sm.user_id,
+                    sm.observed_at,
+                    f.first_seen_at,
+                    f.is_whitelisted
+            
+                FROM following_snapshot_members sm
+            
+                JOIN latest_following_snapshot s
+                    ON sm.snapshot_id = s.snapshot_id
+            
+                JOIN following f
+                    ON sm.user_id = f.user_id
+            
+            ),
+            
+            live_identities AS (
+            
+                SELECT user_id
+                FROM live_followers
+            
+                UNION
+            
+                SELECT user_id
+                FROM live_following
+            
+            ),
+            
+            identity_population AS (
+            
+                SELECT
+                    r.batch_id,
+                    r.username,
+                    r.user_id,
+                    r.identity_status,
+            
+                    r.is_follower AS export_is_follower,
+                    r.is_following AS export_is_following,
+            
+                    r.follower_since,
+                    r.following_since,
+            
+                    1 AS has_export_record
+            
+                FROM export_relationships r
+            
+                UNION ALL
+            
+                SELECT
+                    b.batch_id,
+                    u.username,
+                    li.user_id,
+            
+                    'MATCHED' AS identity_status,
+            
+                    NULL AS export_is_follower,
+                    NULL AS export_is_following,
+            
+                    NULL AS follower_since,
+                    NULL AS following_since,
+            
+                    0 AS has_export_record
+            
+                FROM live_identities li
+            
+                JOIN users u
+                    ON li.user_id = u.user_id
+            
+                CROSS JOIN latest_export b
+            
+                WHERE NOT EXISTS (
+            
+                    SELECT 1
+                    FROM export_relationships r
+            
+                    WHERE r.user_id = li.user_id
+                      AND r.identity_status = 'MATCHED'
+            
+                )
+            
+            ),
+            
+            relationship_evidence AS (
+            
+                SELECT
+                    p.batch_id,
+            
+                    COALESCE(u.username, p.username) AS username,
+            
+                    p.user_id,
+                    p.identity_status,
+            
+                    p.export_is_follower,
+                    p.export_is_following,
+            
+                    p.follower_since,
+                    p.following_since,
+            
+                    p.has_export_record,
+            
+                    CASE
+                        WHEN lf.user_id IS NOT NULL THEN 1
+                        ELSE 0
+                    END AS in_latest_follower_snapshot,
+            
+                    CASE
+                        WHEN lg.user_id IS NOT NULL THEN 1
+                        ELSE 0
+                    END AS in_latest_following_snapshot,
+            
+                    lf.observed_at AS follower_observed_at,
+                    lg.observed_at AS following_observed_at,
+            
+                    f.first_seen_at AS follower_first_seen_at,
+                    g.first_seen_at AS following_first_seen_at,
+            
+                    f.is_whitelisted AS is_follower_whitelisted,
+                    g.is_whitelisted AS is_following_whitelisted,
+            
+                    COALESCE(
+            
+                        (
+                            SELECT is_complete
+                            FROM latest_follower_snapshot
+                        ),
+            
+                        0
+            
+                    ) AS follower_snapshot_complete,
+            
+                    COALESCE(
+            
+                        (
+                            SELECT is_complete
+                            FROM latest_following_snapshot
+                        ),
+            
+                        0
+            
+                    ) AS following_snapshot_complete
+            
+                FROM identity_population p
+            
+                LEFT JOIN users u
+                    ON p.user_id = u.user_id
+                    AND p.identity_status = 'MATCHED'
+            
+                LEFT JOIN live_followers lf
+                    ON p.user_id = lf.user_id
+                    AND p.identity_status = 'MATCHED'
+            
+                LEFT JOIN live_following lg
+                    ON p.user_id = lg.user_id
+                    AND p.identity_status = 'MATCHED'
+            
+                LEFT JOIN followers f
+                    ON p.user_id = f.user_id
+                    AND p.identity_status = 'MATCHED'
+            
+                LEFT JOIN following g
+                    ON p.user_id = g.user_id
+                    AND p.identity_status = 'MATCHED'
+            
+            ),
+            
+            reconciled AS (
+            
+                SELECT
+                    e.*,
+            
+                    CASE
+            
+                        WHEN in_latest_follower_snapshot = 1
+                            THEN 1
+            
+                        WHEN identity_status = 'MATCHED'
+                             AND follower_snapshot_complete = 1
+                            THEN 0
+            
+                        WHEN export_is_follower = 1
+                            THEN 1
+            
+                        ELSE NULL
+            
+                    END AS is_follower,
+            
+                    CASE
+            
+                        WHEN in_latest_following_snapshot = 1
+                            THEN 1
+            
+                        WHEN identity_status = 'MATCHED'
+                             AND following_snapshot_complete = 1
+                            THEN 0
+            
+                        WHEN export_is_following = 1
+                            THEN 1
+            
+                        ELSE NULL
+            
+                    END AS is_following,
+            
+                    CASE
+            
+                        WHEN in_latest_follower_snapshot = 1
+                            THEN 'OBSERVED'
+            
+                        WHEN identity_status = 'MATCHED'
+                             AND follower_snapshot_complete = 1
+                            THEN 'CONFIRMED_ABSENT'
+            
+                        WHEN export_is_follower = 1
+                            THEN 'UNVERIFIED'
+            
+                        ELSE 'UNKNOWN'
+            
+                    END AS follower_membership_status,
+            
+                    CASE
+            
+                        WHEN in_latest_following_snapshot = 1
+                            THEN 'OBSERVED'
+            
+                        WHEN identity_status = 'MATCHED'
+                             AND following_snapshot_complete = 1
+                            THEN 'CONFIRMED_ABSENT'
+            
+                        WHEN export_is_following = 1
+                            THEN 'UNVERIFIED'
+            
+                        ELSE 'UNKNOWN'
+            
+                    END AS following_membership_status
+            
+                FROM relationship_evidence e
+            
+            )
+            
+            SELECT
+                r.*,
+            
+                CASE
+            
+                    WHEN is_follower = 1
+                         AND is_following = 1
+                        THEN 1
+            
+                    WHEN is_follower = 0
+                         OR is_following = 0
+                        THEN 0
+            
+                    ELSE NULL
+            
+                END AS is_mutual,
+            
+                CASE
+            
+                    WHEN in_latest_follower_snapshot = 1
+                         AND in_latest_following_snapshot = 1
+                        THEN 1
+            
+                    ELSE 0
+            
+                END AS is_observed_mutual,
+            
+                CASE
+            
+                    WHEN in_latest_follower_snapshot = 1
+                         AND in_latest_following_snapshot = 1
+                        THEN 'MUTUAL_OBSERVED'
+            
+                    WHEN in_latest_follower_snapshot = 1
+                        THEN 'FOLLOWER_ONLY_OBSERVED'
+            
+                    WHEN in_latest_following_snapshot = 1
+                        THEN 'FOLLOWING_ONLY_OBSERVED'
+            
+                    ELSE 'NOT_OBSERVED'
+            
+                END AS live_relationship_status,
+            
+                CASE
+            
+                    WHEN has_export_record = 1
+                         AND (
+                             in_latest_follower_snapshot = 1
+                             OR in_latest_following_snapshot = 1
+                         )
+                        THEN 'EXPORT_AND_LIVE'
+            
+                    WHEN has_export_record = 1
+                        THEN 'EXPORT_ONLY'
+            
+                    ELSE 'LIVE_ONLY'
+            
+                END AS relationship_source
+            
+            FROM reconciled r;
 
         """)
 

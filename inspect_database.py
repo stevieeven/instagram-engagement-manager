@@ -20,7 +20,10 @@ def main():
             "follower_snapshot_members",
             "export_batches",
             "export_relationships",
-            "identity_mappings"
+            "identity_mappings",
+            "following",
+            "following_snapshots",
+            "following_snapshot_members"
         ]
 
         print("\n--- TABLE COUNTS ---")

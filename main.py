@@ -1,4 +1,3 @@
-
 import argparse
 
 from src.database import initialize_database
@@ -13,7 +12,8 @@ from src.ingestion import (
     ingest_media,
     ingest_post_engagement,
     ingest_story_engagement,
-    ingest_follower_snapshot
+    ingest_follower_snapshot,
+    ingest_following_snapshot
 )
 from inspect_engagement import main as inspect_engagement
 from inspect_unified_engagement import main as inspect_unified_engagement
@@ -55,7 +55,8 @@ def parse_args():
             "inspect-relationships",
             "inspect-engagement",
             "inspect-unified-engagement",
-            "refresh"
+            "refresh",
+            "following-snapshot"
         ],
         help="Pipeline component to execute"
     )
@@ -63,21 +64,28 @@ def parse_args():
     parser.add_argument(
         "--followers",
         type=positive_int,
-        default=0,
+        default=None,
         help="Number of followers to retrieve"
+    )
+
+    parser.add_argument(
+        "--following",
+        type=positive_int,
+        default=20,
+        help="Maximum following accounts to retrieve",
     )
 
     parser.add_argument(
         "--posts",
         type=positive_int,
-        default=0,
+        default=None,
         help="Number of posts to retrieve"
     )
 
     parser.add_argument(
         "--engagement-posts",
         type=positive_int,
-        default=0,
+        default=None,
         help="Number of posts to collect engagement for"
     )
 
@@ -163,7 +171,7 @@ def main():
             engagement_posts=args.engagement_posts,
         )
 
-    return
+        return
 
     client = authenticate()
 
@@ -184,6 +192,15 @@ def main():
             ingest_follower_snapshot(
                 client,
                 amount=args.followers
+            )
+        )
+
+    if args.command == "following-snapshot":
+
+        results["Following snapshot"] = (
+            ingest_following_snapshot(
+                client,
+                amount=args.following,
             )
         )
 

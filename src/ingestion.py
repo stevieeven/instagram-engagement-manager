@@ -11,6 +11,8 @@ from src.repository import (
 
 from src.snapshots import persist_follower_snapshot
 
+from src.following_snapshots import persist_following_snapshot
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -704,5 +706,182 @@ def ingest_follower_snapshot(
             raise
 
     finally:
+        conn.close()
+
+def ingest_following_snapshot(
+        client,
+        amount: int = 20,
+) -> int:
+
+    if (
+            isinstance(amount, bool)
+            or not isinstance(amount, int)
+            or amount <= 0
+    ):
+        raise ValueError(
+            "amount must be a positive integer"
+        )
+
+    conn = get_connection()
+
+    started_at = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    run_id = None
+
+    try:
+
+        cursor = conn.execute(
+            """
+            INSERT INTO ingestion_runs (
+                started_at,
+                source,
+                status,
+                records_retrieved
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                started_at,
+                "following_snapshot",
+                "RUNNING",
+                0,
+            ),
+        )
+
+        run_id = cursor.lastrowid
+
+        conn.commit()
+
+        # Retrieve account metadata.
+
+        account = client.user_info(
+            client.user_id
+        )
+
+        expected_count = account.following_count
+
+        print(
+            f"Expected following count: "
+            f"{expected_count}"
+        )
+
+        print(
+            f"Requesting up to {amount} "
+            f"following accounts..."
+        )
+
+        # Extract following relationships.
+
+        following = client.user_following(
+            client.user_id,
+            amount=amount,
+        )
+
+        normalized = {
+            str(user_id): user.username
+            for user_id, user in following.items()
+        }
+
+        retrieved_count = len(normalized)
+
+        print(
+            f"Retrieved following accounts: "
+            f"{retrieved_count}"
+        )
+
+        # Persist snapshot and ingestion audit
+        # within the same transaction.
+
+        snapshot_id = persist_following_snapshot(
+            conn,
+            normalized,
+            expected_count=expected_count,
+            extraction_complete=False,
+        )
+
+        completed_at = datetime.now(
+            timezone.utc
+        ).isoformat()
+
+        conn.execute(
+            """
+            UPDATE ingestion_runs
+
+            SET completed_at = ?,
+                status = ?,
+                records_retrieved = ?
+
+            WHERE run_id = ?
+            """,
+            (
+                completed_at,
+                "SUCCESS",
+                retrieved_count,
+                run_id,
+            ),
+        )
+
+        conn.commit()
+
+        print(
+            f"Following snapshot ID: "
+            f"{snapshot_id}"
+        )
+
+        print("Snapshot status: PARTIAL")
+
+        if expected_count > 0:
+
+            coverage = (
+                    retrieved_count
+                    / expected_count
+                    * 100
+            )
+
+            print(
+                f"Following coverage: "
+                f"{coverage:.2f}%"
+            )
+
+        print(
+            "Following snapshot ingestion: SUCCESS"
+        )
+
+        return retrieved_count
+
+    except Exception as exc:
+
+        conn.rollback()
+
+        if run_id is not None:
+
+            conn.execute(
+                """
+                UPDATE ingestion_runs
+
+                SET completed_at = ?,
+                    status = ?,
+                    error_message = ?
+
+                WHERE run_id = ?
+                """,
+                (
+                    datetime.now(
+                        timezone.utc
+                    ).isoformat(),
+                    "FAILED",
+                    type(exc).__name__,
+                    run_id,
+                ),
+            )
+
+            conn.commit()
+
+        raise
+
+    finally:
+
         conn.close()
 
