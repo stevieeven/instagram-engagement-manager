@@ -71,7 +71,7 @@ def parse_args():
     parser.add_argument(
         "--following",
         type=positive_int,
-        default=20,
+        default=None,
         help="Maximum following accounts to retrieve",
     )
 
@@ -95,6 +95,12 @@ def parse_args():
 
         args.followers = (
             800 if args.command == "refresh" else 20
+        )
+
+    if args.following is None:
+
+        args.following = (
+            1000 if args.command == "refresh" else 20
         )
 
     if args.posts is None:
@@ -167,6 +173,7 @@ def main():
 
         refresh_audience(
             followers=args.followers,
+            following=args.following,
             posts=args.posts,
             engagement_posts=args.engagement_posts,
         )

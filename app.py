@@ -1206,6 +1206,7 @@ def render_refresh_controls():
         "Prerequisite validation",
         "Authentication",
         "Follower snapshot",
+        "Following snapshot",
         "Media ingestion",
         "Post engagement",
         "Story engagement",
@@ -1224,6 +1225,14 @@ def render_refresh_controls():
             value=800,
             step=50,
             key="refresh_follower_limit",
+        )
+
+        following_limit = st.number_input(
+            "Following limit",
+            min_value=1,
+            value=1000,
+            step=50,
+            key="refresh_following_limit",
         )
 
         post_limit = st.number_input(
@@ -1342,6 +1351,7 @@ def render_refresh_controls():
 
             results = refresh_audience(
                 followers=int(follower_limit),
+                following=int(following_limit),
                 posts=int(post_limit),
                 engagement_posts=int(
                     engagement_limit
@@ -1413,6 +1423,11 @@ def render_refresh_controls():
             st.metric(
                 "Followers Retrieved",
                 results["followers_retrieved"],
+            )
+
+            st.metric(
+                "Following Retrieved",
+                results.get("following_retrieved", "Not available"),
             )
 
             st.metric(
@@ -2019,4 +2034,3 @@ def main():
 if __name__ == "__main__":
 
     main()
-
