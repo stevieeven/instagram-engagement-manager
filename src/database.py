@@ -305,6 +305,34 @@ def initialize_database() -> None:
         
         );
         
+        CREATE TABLE IF NOT EXISTS following_review_decisions (
+
+            user_id TEXT PRIMARY KEY NOT NULL,
+        
+            decision TEXT NOT NULL DEFAULT 'PENDING',
+        
+            notes TEXT NOT NULL DEFAULT '',
+        
+            created_at TEXT NOT NULL,
+        
+            updated_at TEXT NOT NULL,
+        
+            FOREIGN KEY (user_id)
+                REFERENCES following(user_id),
+        
+            CHECK (
+                decision IN (
+                    'PENDING',
+                    'KEEP',
+                    'UNFOLLOW_CANDIDATE',
+                    'DEFERRED'
+                )
+            )
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_following_review_decision
+            ON following_review_decisions(decision);
+    
         CREATE TABLE IF NOT EXISTS following_snapshots (
 
             snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,

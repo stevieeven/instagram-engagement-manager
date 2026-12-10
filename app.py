@@ -10,6 +10,26 @@ from src.dashboard_data import (
     calculate_unified_metrics,
 )
 
+from src.following_management import (
+    get_following_directory, calculate_following_metrics,
+    filter_following_directory,
+)
+from src.following_whitelist import (
+    add_to_following_whitelist, remove_from_following_whitelist,
+    get_following_whitelisted_accounts,
+)
+from src.following_review import (
+    FollowingReviewDecision, save_following_review_decision,
+    reset_following_review_decision,
+)
+
+from src.unfollow_management import (
+    build_unfollow_queue, calculate_unfollow_metrics,
+)
+from src.unfollow_validation import (
+    validate_unfollow_action, validate_unfollow_snapshot_freshness,
+)
+
 from src.classification_policy import ClassificationPolicy
 
 from src.curation import (
@@ -1914,6 +1934,224 @@ def render_relationship_management(df, lookback_days):
     )
 
 
+def render_unfollow_queue(audience):
+    """Present local unfollow candidates without executing actions."""
+    from urllib.parse import quote
+
+    st.divider()
+    st.subheader("Unfollow Action Queue")
+    st.caption("Explicit review decisions only. Engagement history is not an eligibility requirement.")
+    try:
+        queue = build_unfollow_queue(audience)
+        metrics = calculate_unfollow_metrics(audience)
+    except Exception as exc:
+        st.error(f"Unable to load unfollow queue: {exc}")
+        return
+
+    for col, label, key in zip(st.columns(3),
+                               ("Unfollow Candidates", "Locally Eligible", "Blocked Candidates"),
+                               ("unfollow_candidates", "eligible_candidates", "blocked_candidates")):
+        col.metric(label, metrics[key])
+    st.caption("Local eligibility excludes snapshot freshness. Individual validation checks both directions.")
+    if not queue.empty:
+        st.plotly_chart(create_donut_chart(
+            ["Eligible", "Blocked"],
+            [metrics["eligible_candidates"], metrics["blocked_candidates"]],
+            [ELECTRIC_CYAN, NEUTRAL_GRAY], "Candidates"),
+            width="stretch", key="unfollow_eligibility_chart",
+            config={"displayModeBar": False})
+
+    st.markdown("**Snapshot freshness**")
+    for col, direction in zip(st.columns(2), ("followers", "following")):
+        with col:
+            try:
+                snapshot = load_latest_snapshot(direction)
+                result = validate_unfollow_snapshot_freshness(snapshot, direction)
+                if result.eligible:
+                    st.success(f"{direction.title()}: within {MAX_SNAPSHOT_AGE_HOURS} hours")
+                else:
+                    for reason in result.reasons:
+                        st.warning(reason)
+                if snapshot is not None:
+                    st.caption(f'Snapshot #{snapshot["snapshot_id"]} | {snapshot["completed_at"]} UTC')
+            except Exception as exc:
+                st.error(f"Unable to check {direction} freshness: {exc}")
+    st.caption("Partial snapshots cannot establish reciprocal absence, even at 100% reported coverage.")
+    if queue.empty:
+        st.info("Mark an account Consider Unfollowing in Account Review to populate this queue.")
+        return
+
+    left, right = st.columns(2)
+    status = left.selectbox("Action eligibility", ["All Candidates", "Eligible", "Blocked"], key="unfollow_queue_status")
+    search = right.text_input("Search username", key="unfollow_queue_search")
+    filtered = queue.copy()
+    if status != "All Candidates":
+        filtered = filtered.loc[filtered["action_eligibility"].eq(status)]
+    if search.strip():
+        filtered = filtered.loc[filtered["username"].str.contains(search.strip(), case=False, regex=False, na=False)]
+    columns = {
+        "username": "Username", "follower_membership_status": "Follower Evidence",
+        "following_membership_status": "Following Evidence", "action_eligibility": "Local Eligibility",
+        "blocking_reasons": "Blocking Reasons", "following_review_notes": "Review Notes",
+        "following_review_updated_at": "Last Reviewed",
+    }
+    st.caption(f"Showing {len(filtered):,} of {len(queue):,} candidates")
+    st.dataframe(filtered[list(columns)].rename(columns=columns), hide_index=True, width="stretch", height=350)
+
+    st.subheader("Individual Unfollow Validation")
+    selectable = filtered.loc[filtered["identity_status"].eq("MATCHED") & filtered["user_id"].notna()].copy()
+    selectable = selectable.loc[~selectable["user_id"].astype(str).duplicated(keep=False)]
+    names = {str(row.user_id): row.username for row in selectable.itertuples() if str(row.user_id).strip()}
+    if not names:
+        st.info("No uniquely resolved candidates match the current filters.")
+        return
+    uid = st.selectbox("Select an unfollow candidate", list(names), index=None,
+                       format_func=names.get, key="unfollow_validation_account")
+    if uid is None:
+        return
+    account = selectable.loc[selectable["user_id"].astype(str).eq(uid)].iloc[0]
+    st.write(f"@{names[uid]}")
+    st.caption(f'Local eligibility: {account["action_eligibility"]} | {account["blocking_reasons"]}')
+    st.write(account["following_review_notes"] or "No review notes recorded.")
+    st.link_button("Open Instagram Profile", "https://www.instagram.com/" + quote(str(names[uid]), safe="") + "/")
+    st.caption("Inspect the relationship manually in Instagram if reciprocal membership is uncertain. This does not override local validation.")
+    if st.button("Validate Account", type="primary", key="unfollow_validate_button"):
+        try:
+            with st.spinner("Rechecking current local relationship evidence..."):
+                result = validate_unfollow_action(uid)
+        except Exception as exc:
+            st.error(f"Validation could not be completed: {exc}")
+        else:
+            if result.eligible:
+                st.success("Account passed local pre-action validation.")
+            else:
+                st.error("Account did not pass local pre-action validation.")
+                for reason in result.reasons:
+                    st.write(reason)
+    st.caption("Validation is a point-in-time local assessment, not authorization. No Instagram relationships are modified.")
+
+
+def render_following_management():
+    st.header("Following Management")
+    st.caption("Curate the accounts you choose to follow. Independent of the engagement period.")
+    try:
+        audience = load_unified_audience()
+        directory = get_following_directory(audience)
+        metrics = calculate_following_metrics(audience)
+    except Exception as exc:
+        st.error(f"Unable to load following workspace: {exc}")
+        return
+
+    cols = st.columns(4)
+    for col, label, key in zip(cols,
+                               ["Observed following", "Observed mutual", "Following only observed", "Whitelisted"],
+                               ["observed_following", "observed_mutual", "following_only_observed", "whitelisted"]):
+        col.metric(label, f"{metrics[key]:,}")
+    st.caption("Following only observed means the account was not seen in the latest follower snapshot; it does not establish absence.")
+    if not directory.empty:
+        st.plotly_chart(create_donut_chart(
+            ["Observed mutual", "Following only observed"],
+            [metrics["observed_mutual"], metrics["following_only_observed"]],
+            [NEON_MAGENTA, ACID_LIME], "Following"),
+            key="following_distribution_chart", use_container_width=True)
+    cols = st.columns(4)
+    for col, label, key in zip(cols,
+                               ["Confirmed non-mutual", "Unverified follower membership", "Unknown follower membership", "Unverified following"],
+                               ["confirmed_non_mutual", "unverified_follower_membership", "unknown_follower_membership", "unverified_following"]):
+        col.metric(label, metrics[key])
+
+    labels = {"PENDING": "Pending Review", "KEEP": "Keep Account",
+              "UNFOLLOW_CANDIDATE": "Consider Unfollowing", "DEFERRED": "Review Later"}
+    counts = directory["following_review_decision"].value_counts()
+    st.subheader("Review progress")
+    cols = st.columns(4)
+    for col, (key, label) in zip(cols, labels.items()):
+        col.metric(label, int(counts.get(key, 0)))
+    if len(directory):
+        reviewed = int(counts.get("KEEP", 0) + counts.get("UNFOLLOW_CANDIDATE", 0))
+        st.progress(reviewed / len(directory), text=f"{reviewed:,} of {len(directory):,} accounts reviewed")
+
+    st.divider()
+    st.subheader("Following Directory")
+    relationship_labels = {"ALL": "All relationships", "MUTUAL_OBSERVED": "Observed mutual",
+                           "FOLLOWING_ONLY_OBSERVED": "Following only observed", "CONFIRMED_NON_MUTUAL": "Confirmed non-mutual",
+                           "UNVERIFIED": "Unverified follower membership", "UNKNOWN": "Unknown follower membership"}
+    c1, c2, c3 = st.columns(3)
+    relationship = c1.selectbox("Relationship", list(relationship_labels), format_func=relationship_labels.get, key="following_relationship_filter")
+    decision = c2.selectbox("Review status", ["ALL", *labels], format_func=lambda v: labels.get(v, "All decisions"), key="following_decision_filter")
+    protection = c3.selectbox("Whitelist", ["All accounts", "Whitelisted only", "Not whitelisted"], key="following_protection_filter")
+    search = st.text_input("Search username", key="following_username_search")
+    filtered = filter_following_directory(directory, relationship, search, protection == "Whitelisted only")
+    if protection == "Not whitelisted":
+        filtered = filtered.loc[filtered["is_following_whitelisted"].eq(0)]
+    if decision != "ALL":
+        filtered = filtered.loc[filtered["following_review_decision"].eq(decision)]
+    display = filtered[["username", "live_relationship_status", "follower_membership_status", "is_following_whitelisted", "following_review_decision", "following_review_notes"]].copy()
+    display["live_relationship_status"] = display["live_relationship_status"].map(relationship_labels)
+    display["is_following_whitelisted"] = display["is_following_whitelisted"].map({1: "Yes", 0: "No"})
+    display["following_review_decision"] = display["following_review_decision"].map(labels)
+    display.columns = ["Username", "Relationship", "Follower evidence", "Whitelisted", "Review decision", "Notes"]
+    st.caption(f"{len(filtered):,} matching accounts")
+    st.dataframe(display, hide_index=True, use_container_width=True)
+
+    st.subheader("Account Review")
+    eligible = filtered.loc[filtered["identity_status"].eq("MATCHED") & filtered["user_id"].notna()].copy()
+    eligible = eligible.loc[~eligible["user_id"].duplicated(keep=False)]
+    names = dict(zip(eligible["user_id"], eligible["username"]))
+    if names:
+        selected = st.selectbox("Select account", list(names), index=None, format_func=lambda uid: names[uid], key="following_review_account")
+        if selected is not None:
+            row = eligible.loc[eligible["user_id"].eq(selected)].iloc[0]
+            uid = str(selected)
+            from urllib.parse import quote
+            st.link_button("Open Instagram profile", "https://www.instagram.com/" + quote(str(row["username"]), safe="") + "/")
+            protected = row["is_following_whitelisted"] == 1
+            if protected or row["in_latest_follower_snapshot"] == 1:
+                st.info("This account is whitelisted or observed mutual. Review preferences do not authorize unfollowing.")
+            with st.form(key=f"following_review_form_{uid}"):
+                values = [item.value for item in FollowingReviewDecision]
+                chosen = st.selectbox("Decision", values, index=values.index(row["following_review_decision"]), format_func=labels.get)
+                notes = st.text_area("Review notes", value=row["following_review_notes"])
+                save = st.form_submit_button("Save Decision")
+            reset = st.button("Reset Decision", key=f"following_reset_{uid}")
+            toggle = st.button("Remove following protection" if protected else "Protect following account", key=f"following_protect_{uid}")
+            if save or reset or toggle:
+                try:
+                    if save:
+                        save_following_review_decision(uid, chosen, notes)
+                    elif reset:
+                        reset_following_review_decision(uid)
+                    elif protected:
+                        remove_from_following_whitelist(uid)
+                    else:
+                        add_to_following_whitelist(uid)
+                except Exception as exc:
+                    st.error(f"Unable to save preference: {exc}")
+                else:
+                    get_audience.clear()
+                    st.rerun()
+    else:
+        st.info("No matching accounts available for review.")
+
+    with st.expander("Following whitelist — including historical accounts"):
+        try:
+            accounts = get_following_whitelisted_accounts()
+            if accounts:
+                st.dataframe(pd.DataFrame(accounts), hide_index=True, use_container_width=True)
+                options = {str(item["user_id"]): item["username"] for item in accounts}
+                uid = st.selectbox("Remove protection from account", list(options), index=None, format_func=options.get, key="following_whitelist_remove_account")
+                if st.button("Remove protection", disabled=uid is None, key="following_whitelist_remove_button"):
+                    remove_from_following_whitelist(uid)
+                    get_audience.clear()
+                    st.rerun()
+            else:
+                st.caption("No following accounts are whitelisted.")
+        except Exception as exc:
+            st.error(f"Unable to manage following whitelist: {exc}")
+    st.caption("Local review only. No Instagram relationship changes are performed.")
+    render_unfollow_queue(audience)
+
+
 def main():
 
     st.title("Audience Curation")
@@ -1987,12 +2225,14 @@ def main():
         curation_tab,
         review_tab,
         relationship_tab,
+        following_tab,
     ) = st.tabs(
         [
             "Audience Overview",
             "Curation Studio",
             "Review Studio",
             "Relationship Management",
+            "Following Management",
         ]
     )
 
@@ -2023,6 +2263,9 @@ def main():
             df,
             lookback_days,
         )
+
+    with following_tab:
+        render_following_management()
 
     st.divider()
 

@@ -1,4 +1,3 @@
-
 import sqlite3
 
 import pandas as pd
@@ -336,9 +335,16 @@ def load_unified_audience() -> pd.DataFrame:
     """
 
     query = """
-        SELECT *
-        FROM v_unified_live_relationships
-        ORDER BY username COLLATE NOCASE
+        SELECT r.*,
+            COALESCE(fr.decision, 'PENDING') AS following_review_decision,
+            COALESCE(fr.notes, '') AS following_review_notes,
+            fr.created_at AS following_review_created_at,
+            fr.updated_at AS following_review_updated_at
+        FROM v_unified_live_relationships r
+        LEFT JOIN following_review_decisions fr
+            ON r.user_id = fr.user_id
+            AND r.identity_status = 'MATCHED'
+        ORDER BY r.username COLLATE NOCASE
     """
 
     conn = sqlite3.connect(
@@ -355,8 +361,8 @@ def load_unified_audience() -> pd.DataFrame:
         conn.close()
 
 def calculate_unified_metrics(
-                df: pd.DataFrame,
-        ) -> dict:
+        df: pd.DataFrame,
+) -> dict:
     """
     Calculate audience metrics while distinguishing
     live observations from historical reconciliation.
