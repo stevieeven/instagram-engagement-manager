@@ -255,13 +255,28 @@ def calculate_metrics(df: pd.DataFrame) -> dict:
         )
     }
 
-def load_latest_snapshot() -> dict | None:
+def load_latest_snapshot(
+        relationship: str = "followers",
+) -> dict | None:
     """
     Retrieve metadata for the latest usable
-    follower snapshot.
+    follower or following snapshot.
     """
 
-    query = """
+    snapshot_tables = {
+        "followers": "follower_snapshots",
+        "following": "following_snapshots",
+    }
+
+    if relationship not in snapshot_tables:
+
+        raise ValueError(
+            f"Unsupported relationship: {relationship}"
+        )
+
+    table = snapshot_tables[relationship]
+
+    query = f"""
         SELECT
             snapshot_id,
             started_at,
@@ -270,9 +285,13 @@ def load_latest_snapshot() -> dict | None:
             retrieved_count,
             status,
             is_complete
-        FROM follower_snapshots
+
+        FROM {table}
+
         WHERE status IN ('SUCCESS', 'PARTIAL')
+
         ORDER BY snapshot_id DESC
+
         LIMIT 1
     """
 
@@ -306,3 +325,164 @@ def load_latest_snapshot() -> dict | None:
     finally:
 
         conn.close()
+
+def load_unified_audience() -> pd.DataFrame:
+    """
+    Retrieve the reconciled bidirectional relationship
+    population from historical and live data sources.
+
+    Preserve nullable relationship flags to distinguish
+    unknown membership from confirmed absence.
+    """
+
+    query = """
+        SELECT *
+        FROM v_unified_live_relationships
+        ORDER BY username COLLATE NOCASE
+    """
+
+    conn = sqlite3.connect(
+        DB_PATH.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        )
+
+    try:
+
+        return pd.read_sql_query(query, conn)
+
+    finally:
+
+        conn.close()
+
+def calculate_unified_metrics(
+                df: pd.DataFrame,
+        ) -> dict:
+    """
+    Calculate audience metrics while distinguishing
+    live observations from historical reconciliation.
+    """
+
+    observed_followers = (
+            df["in_latest_follower_snapshot"] == 1
+    )
+
+    observed_following = (
+            df["in_latest_following_snapshot"] == 1
+    )
+
+    observed_mutual = (
+            observed_followers & observed_following
+    )
+
+    observed_accounts = (
+            observed_followers | observed_following
+    )
+
+    return {
+
+        "total_accounts": len(df),
+
+        "stable_identities": int(
+            df["user_id"].nunique()
+        ),
+
+        "unresolved_identities": int(
+            (df["identity_status"] != "MATCHED").sum()
+        ),
+
+        "observed_followers": int(
+            observed_followers.sum()
+        ),
+
+        "observed_following": int(
+            observed_following.sum()
+        ),
+
+        "observed_mutual": int(
+            observed_mutual.sum()
+        ),
+
+        "unique_live_accounts": int(
+            observed_accounts.sum()
+        ),
+
+        "observed_follower_only": int(
+            (
+                    observed_followers
+                    & ~observed_following
+            ).sum()
+        ),
+
+        "observed_following_only": int(
+            (
+                    observed_following
+                    & ~observed_followers
+            ).sum()
+        ),
+
+        "not_observed": int(
+            (~observed_accounts).sum()
+        ),
+
+        "reconciled_followers": int(
+            (df["is_follower"] == 1).sum()
+        ),
+
+        "reconciled_following": int(
+            (df["is_following"] == 1).sum()
+        ),
+
+        "reconciled_mutual": int(
+            (df["is_mutual"] == 1).sum()
+        ),
+
+        "unverified_followers": int(
+            (
+                    df["follower_membership_status"]
+                    == "UNVERIFIED"
+            ).sum()
+        ),
+
+        "unverified_following": int(
+            (
+                    df["following_membership_status"]
+                    == "UNVERIFIED"
+            ).sum()
+        ),
+
+        "unknown_follower_status": int(
+            (
+                    df["follower_membership_status"]
+                    == "UNKNOWN"
+            ).sum()
+        ),
+
+        "unknown_following_status": int(
+            (
+                    df["following_membership_status"]
+                    == "UNKNOWN"
+            ).sum()
+        ),
+
+        "export_and_live": int(
+            (
+                    df["relationship_source"]
+                    == "EXPORT_AND_LIVE"
+            ).sum()
+        ),
+
+        "export_only": int(
+            (
+                    df["relationship_source"]
+                    == "EXPORT_ONLY"
+            ).sum()
+        ),
+
+        "live_only": int(
+            (
+                    df["relationship_source"]
+                    == "LIVE_ONLY"
+            ).sum()
+        ),
+
+    }
