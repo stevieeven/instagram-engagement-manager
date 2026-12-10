@@ -41,6 +41,12 @@ from src.instagram_client import (
     authenticate_existing_session,
 )
 
+from src.relationship_management import (
+    get_removal_candidates,
+    get_eligible_candidates,
+    calculate_relationship_metrics,
+)
+
 
 # --------------------------------------------------
 # Application configuration
@@ -1826,6 +1832,258 @@ def render_refresh_controls():
         "Refresh operations do not modify "
         "Instagram relationships."
     )
+
+def render_relationship_management(df, lookback_days):
+
+    st.subheader("Relationship Management")
+
+    st.caption(
+        "Translate intentional review decisions "
+        "into meaningful audience curation."
+    )
+
+    if lookback_days is None:
+
+        st.info(
+            "Select a specific engagement period "
+            "to manage audience relationships."
+        )
+
+        return
+
+    # Apply the current classification policy.
+
+    policy = get_curation_policy(lookback_days)
+
+    classified = classify_audience(
+        df,
+        policy=policy,
+    )
+
+    # Derive candidates and local eligibility.
+
+    candidates = get_removal_candidates(classified)
+
+    eligible = get_eligible_candidates(candidates)
+
+    metrics = calculate_relationship_metrics(classified)
+
+    # Relationship management metrics.
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Removal Candidates",
+        metrics["removal_candidates"],
+    )
+
+    col2.metric(
+        "Locally Eligible",
+        metrics["eligible_candidates"],
+    )
+
+    col3.metric(
+        "Blocked Candidates",
+        metrics["blocked_candidates"],
+    )
+
+    st.caption(
+        "Eligibility is evaluated against the current "
+        "local audience data and protection rules."
+    )
+
+    st.divider()
+
+    st.subheader("Relationship Action Queue")
+
+    if candidates.empty:
+
+        st.info(
+            "No accounts are currently awaiting action. "
+            "Accounts marked Consider Removal in the "
+            "Review Studio will appear here."
+        )
+
+        return
+
+    # Identify locally eligible accounts.
+
+    eligible_ids = set(
+        eligible["user_id"].dropna().astype(str)
+    )
+
+    candidates["action_eligibility"] = (
+        candidates["user_id"]
+        .astype(str)
+        .isin(eligible_ids)
+        .map({
+            True: "Eligible",
+            False: "Blocked",
+        })
+    )
+
+    # Eligibility distribution.
+
+    chart_col, info_col = st.columns([3, 2])
+
+    with chart_col:
+
+        chart = create_donut_chart(
+            labels=[
+                "Eligible",
+                "Blocked",
+            ],
+            values=[
+                metrics["eligible_candidates"],
+                metrics["blocked_candidates"],
+            ],
+            colors=[
+                ELECTRIC_CYAN,
+                NEUTRAL_GRAY,
+            ],
+            center_label="Candidates",
+        )
+
+        st.plotly_chart(
+            chart,
+            width="stretch",
+            key="relationship_eligibility_chart",
+            config={"displayModeBar": False},
+        )
+
+    with info_col:
+
+        st.markdown("**Understanding Eligibility**")
+
+        st.markdown(
+            "**Eligible**  \n"
+            "The account satisfies our current "
+            "local eligibility requirements."
+        )
+
+        st.markdown(
+            "**Blocked**  \n"
+            "The account does not satisfy one or "
+            "more eligibility requirements."
+        )
+
+        st.caption(
+            "Local eligibility does not authorize "
+            "or execute an Instagram action."
+        )
+
+    st.divider()
+
+    # Action queue filters.
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        eligibility_filter = st.selectbox(
+            "Action Eligibility",
+            [
+                "All Candidates",
+                "Eligible",
+                "Blocked",
+            ],
+            key="relationship_eligibility_filter",
+        )
+
+    with col2:
+
+        search = st.text_input(
+            "Search username",
+            placeholder="Enter a username...",
+            key="relationship_username_search",
+        )
+
+    filtered = candidates.copy()
+
+    if eligibility_filter != "All Candidates":
+
+        filtered = filtered[
+            filtered["action_eligibility"]
+            == eligibility_filter
+            ]
+
+    if search.strip():
+
+        filtered = filtered[
+            filtered["username"].str.contains(
+                search.strip(),
+                case=False,
+                regex=False,
+                na=False,
+            )
+        ]
+
+    filtered = filtered.sort_values("username")
+
+    # Action queue directory.
+
+    display = filtered[
+        [
+            "username",
+            "relationship_status",
+            "membership_status",
+            "total_engagements",
+            "curation_status",
+            "curation_reason",
+            "action_eligibility",
+            "review_notes",
+            "review_updated_at",
+        ]
+    ].copy()
+
+    display["relationship_status"] = (
+        display["relationship_status"]
+        .replace(RELATIONSHIP_LABELS)
+    )
+
+    display["membership_status"] = (
+        display["membership_status"]
+        .replace(MEMBERSHIP_LABELS)
+    )
+
+    display["curation_status"] = (
+        display["curation_status"]
+        .replace(CURATION_LABELS)
+    )
+
+    display = display.rename(columns={
+        "username": "Username",
+        "relationship_status": "Relationship",
+        "membership_status": "Membership",
+        "total_engagements": "Engagements",
+        "curation_status": "Classification",
+        "curation_reason": "Classification Reason",
+        "action_eligibility": "Action Eligibility",
+        "review_notes": "Review Notes",
+        "review_updated_at": "Last Reviewed",
+    })
+
+    st.caption(
+        f"Showing {len(display):,} "
+        f"of {len(candidates):,} candidates"
+    )
+
+    st.dataframe(
+        display,
+        hide_index=True,
+        width="stretch",
+        height=400,
+    )
+
+    st.divider()
+
+    st.info(
+        "Relationship actions are not yet enabled. "
+        "All decisions and eligibility assessments "
+        "remain local to this application."
+    )
+
+
 def main():
 
     st.title("Audience Curation")
@@ -1894,11 +2152,17 @@ def main():
 
         st.stop()
 
-    overview_tab, curation_tab, review_tab = st.tabs(
+    (
+        overview_tab,
+        curation_tab,
+        review_tab,
+        relationship_tab,
+    ) = st.tabs(
         [
             "Audience Overview",
             "Curation Studio",
             "Review Studio",
+            "Relationship Management",
         ]
     )
 
@@ -1919,6 +2183,13 @@ def main():
     with review_tab:
 
         render_review_studio(
+            df,
+            lookback_days,
+        )
+
+    with relationship_tab:
+
+        render_relationship_management(
             df,
             lookback_days,
         )
