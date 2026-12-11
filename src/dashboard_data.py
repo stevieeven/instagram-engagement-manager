@@ -490,5 +490,123 @@ def calculate_unified_metrics(
                     == "LIVE_ONLY"
             ).sum()
         ),
-
     }
+
+def load_trimming_audience(
+        lookback_days: int = 90,
+        reference_time: datetime | None = None,
+) -> pd.DataFrame:
+    """
+    Retrieve unified relationship evidence and
+    engagement counts for audience trimming.
+
+    This operation is read-only.
+    """
+
+    if (
+            isinstance(lookback_days, bool)
+            or not isinstance(lookback_days, int)
+            or lookback_days <= 0
+    ):
+        raise ValueError(
+            "lookback_days must be a positive integer"
+        )
+
+    if reference_time is None:
+        reference_time = datetime.now(timezone.utc)
+
+    if reference_time.utcoffset() is None:
+        raise ValueError(
+            "reference_time must be timezone-aware"
+        )
+
+    reference_time = reference_time.astimezone(
+        timezone.utc
+    )
+
+    cutoff = reference_time - timedelta(
+        days=lookback_days
+    )
+
+    query = """
+        WITH recent_engagement AS (
+
+            SELECT
+                e.user_id,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'post_like'
+                    THEN 1 ELSE 0
+                END) AS post_likes,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'post_comment'
+                    THEN 1 ELSE 0
+                END) AS post_comments,
+
+                SUM(CASE
+                    WHEN e.engagement_type = 'story_like'
+                    THEN 1 ELSE 0
+                END) AS story_likes
+
+            FROM engagement_events e
+
+            JOIN media m
+                ON e.media_id = m.media_id
+
+            WHERE julianday(
+                COALESCE(
+                    e.engaged_at,
+                    m.published_at
+                )
+            ) BETWEEN julianday(:cutoff)
+                AND julianday(:reference_time)
+
+            GROUP BY e.user_id
+        )
+
+        SELECT
+            r.*,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_likes, 0)
+            END AS post_likes,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.post_comments, 0)
+            END AS post_comments,
+
+            CASE WHEN r.identity_status = 'MATCHED'
+                THEN COALESCE(e.story_likes, 0)
+            END AS story_likes
+
+        FROM v_unified_live_relationships r
+
+        LEFT JOIN recent_engagement e
+            ON r.user_id = e.user_id
+            AND r.identity_status = 'MATCHED'
+
+        ORDER BY r.username COLLATE NOCASE
+    """
+
+    conn = sqlite3.connect(
+        DB_PATH.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        )
+
+    try:
+
+        return pd.read_sql_query(
+            query,
+            conn,
+            params={
+                "cutoff": cutoff.isoformat(),
+                "reference_time": (
+                    reference_time.isoformat()
+                ),
+            },
+        )
+
+    finally:
+
+        conn.close()
