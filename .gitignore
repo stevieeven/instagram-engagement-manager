@@ -9,3 +9,5 @@ reports/
 *.db
 *.db-wal
 *.db-shm
+# Local backup files
+*.bak

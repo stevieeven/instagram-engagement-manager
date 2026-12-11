@@ -1,7 +1,7 @@
 import pandas as pd
 
-from src.curation import CurationStatus
 from src.review import ReviewDecision
+from src.action_validation import validate_candidate
 
 
 def get_removal_candidates(
@@ -28,26 +28,20 @@ def get_eligible_candidates(
         candidates: pd.DataFrame,
 ) -> pd.DataFrame:
     """
-    Retrieve candidates that satisfy
-    the current local eligibility requirements.
+    Retrieve candidates satisfying the
+    current local eligibility requirements.
     """
 
-    return candidates[
-        (candidates["is_follower"] == 1)
-        & (
-                candidates["review_decision"]
-                == ReviewDecision.REMOVE_CANDIDATE.value
-        )
-        & (
-                candidates["curation_status"]
-                == CurationStatus.REVIEW_CANDIDATE.value
-        )
-        & (candidates["identity_status"] == "MATCHED")
-        & (candidates["in_latest_snapshot"] == 1)
-        & (candidates["is_whitelisted"] == 0)
-        & (candidates["is_mutual"] == 0)
-        & (candidates["user_id"].notna())
-        ].copy()
+    mask = pd.Series(
+        [
+            validate_candidate(row).eligible
+            for _, row in candidates.iterrows()
+        ],
+        index=candidates.index,
+        dtype=bool,
+    )
+
+    return candidates.loc[mask].copy()
 
 
 def calculate_relationship_metrics(
