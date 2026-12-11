@@ -530,18 +530,34 @@ def test_preview_passes_policy_to_loader(
     assert captured["reference_time"] == reference_time
 
 
-def test_following_operation_not_implemented(
+def test_following_operation_supported(
         audience, reference_time
 ):
-
     policy = TrimmingPolicy(
         operation=TrimOperation.UNFOLLOW_ACCOUNTS
     )
 
-    with pytest.raises(NotImplementedError):
+    result = evaluate_trimming_audience(
+        audience,
+        policy=policy,
+        reference_time=reference_time,
+    )
 
-        evaluate_trimming_audience(
-            audience,
-            policy=policy,
-            reference_time=reference_time,
-        )
+    expected_count = int(
+        audience["is_following"].eq(1).sum()
+    )
+
+    assert len(result) == expected_count
+
+    assert result["is_following"].eq(1).all()
+
+    assert result["observed_engagements"].isna().all()
+
+    assert result["trim_status"].isin(
+        [
+            "CANDIDATE",
+            "RETAINED",
+            "PROTECTED",
+            "UNKNOWN",
+        ]
+    ).all()
