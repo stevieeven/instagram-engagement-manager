@@ -393,6 +393,76 @@ def initialize_database() -> None:
                 REFERENCES following(user_id)
         
         );
+        
+        CREATE TABLE IF NOT EXISTS relationship_action_history (
+            action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        
+            user_id TEXT NOT NULL REFERENCES users(user_id),
+        
+            operation TEXT NOT NULL CHECK (
+                operation IN (
+                    'REMOVE_FOLLOWERS',
+                    'UNFOLLOW_ACCOUNTS'
+                )
+            ),
+        
+            execution_source TEXT NOT NULL CHECK (
+                execution_source IN (
+                    'MANUAL',
+                    'API'
+                )
+            ),
+        
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'COMPLETED',
+                    'ALREADY_ABSENT',
+                    'BLOCKED',
+                    'CANCELLED',
+                    'FAILED',
+                    'OUTCOME_UNKNOWN'
+                )
+            ),
+        
+            following_before INTEGER CHECK (
+                following_before IN (0, 1)
+            ),
+        
+            followed_by_before INTEGER CHECK (
+                followed_by_before IN (0, 1)
+            ),
+        
+            following_after INTEGER CHECK (
+                following_after IN (0, 1)
+            ),
+        
+            followed_by_after INTEGER CHECK (
+                followed_by_after IN (0, 1)
+            ),
+        
+            manifest_fingerprint TEXT,
+        
+            started_at TEXT NOT NULL,
+        
+            completed_at TEXT NOT NULL,
+        
+            verified_at TEXT,
+        
+            message TEXT NOT NULL DEFAULT '',
+        
+            recorded_at TEXT NOT NULL DEFAULT (
+                strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            )
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_action_history_user
+        ON relationship_action_history(user_id);
+        
+        CREATE INDEX IF NOT EXISTS idx_action_history_operation
+        ON relationship_action_history(operation);
+        
+        CREATE INDEX IF NOT EXISTS idx_action_history_verified
+        ON relationship_action_history(user_id, verified_at);
          
         CREATE VIEW IF NOT EXISTS v_unified_relationships AS
         

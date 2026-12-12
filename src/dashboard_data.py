@@ -6,6 +6,9 @@ from src.database import DB_PATH
 
 from datetime import datetime, timedelta, timezone
 
+from src.action_reconciliation import reconcile_with_action_history
+
+
 def load_audience(
         lookback_days: int | None = 90
 ) -> pd.DataFrame:
@@ -354,11 +357,13 @@ def load_unified_audience() -> pd.DataFrame:
 
     try:
 
-        return pd.read_sql_query(query, conn)
+        audience = pd.read_sql_query(query, conn)
 
     finally:
 
         conn.close()
+
+    return apply_action_reconciliation(audience)
 
 def calculate_unified_metrics(
         df: pd.DataFrame,
@@ -596,7 +601,7 @@ def load_trimming_audience(
 
     try:
 
-        return pd.read_sql_query(
+        audience = pd.read_sql_query(
             query,
             conn,
             params={
@@ -610,3 +615,30 @@ def load_trimming_audience(
     finally:
 
         conn.close()
+
+    return apply_action_reconciliation(audience)
+
+def apply_action_reconciliation(
+        audience: pd.DataFrame,
+) -> pd.DataFrame:
+
+    """Enrich audience data with current membership evidence."""
+
+    audience = audience.copy()
+
+    follower_snapshot = load_latest_snapshot("followers")
+    following_snapshot = load_latest_snapshot("following")
+
+    audience["follower_snapshot_completed_at"] = (
+        follower_snapshot["completed_at"]
+        if follower_snapshot
+        else None
+    )
+
+    audience["following_snapshot_completed_at"] = (
+        following_snapshot["completed_at"]
+        if following_snapshot
+        else None
+    )
+
+    return reconcile_with_action_history(audience)
