@@ -1,6 +1,6 @@
 # Instagram Engagement Manager
 
-**Quality of connection over quantity. Audience curation, not audience judgment.**
+**Quality of connection over quantity. Audience curation.**
 
 A local-first Python application for understanding Instagram audience relationships and reviewing followers and following accounts using configurable criteria. Built for creators and individuals who want to cultivate meaningful connections rather than maximize follower counts.
 
