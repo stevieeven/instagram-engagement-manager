@@ -6,7 +6,10 @@ from urllib.parse import quote
 
 from contextlib import closing
 from src.trimming_orchestration import execute_confirmed_actions
-from src.instagram_client import authenticate_existing_session
+from src.instagram_client import (
+    authenticate_existing_session,
+    get_expected_owner_id,
+)
 from src.trimming_execution import ExecutionStatus
 import streamlit as st
 import plotly.graph_objects as go
@@ -453,7 +456,7 @@ def render_execution_controls(manifest, policy, prefix):
         try:
             client = authenticate_existing_session()
             with closing(execute_confirmed_actions(client, manifest, policy, ids,
-                                                   expected_owner_id="1489534", confirmed_manifest_fingerprint=fingerprint,
+                                                   expected_owner_id=get_expected_owner_id(), confirmed_manifest_fingerprint=fingerprint,
                                                    confirmed_user_ids=ids, warnings_acknowledged=consent)) as outcomes:
                 for recorded in outcomes:
                     result = recorded.result
