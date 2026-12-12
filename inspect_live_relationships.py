@@ -1,277 +1,72 @@
-from src.database import get_connection
 
+"""Inspect multiple live relationships without modifying them."""
 
-def load_latest_snapshot(conn, direction):
+import argparse
+import json
 
-    tables = {
-        "followers": (
-            "follower_snapshots",
-            "follower_snapshot_members",
-        ),
-        "following": (
-            "following_snapshots",
-            "following_snapshot_members",
-        ),
-    }
-
-    snapshot_table, member_table = tables[direction]
-
-    snapshot = conn.execute(
-        f"""
-        SELECT *
-        FROM {snapshot_table}
-        WHERE status IN ('SUCCESS', 'PARTIAL')
-        ORDER BY snapshot_id DESC
-        LIMIT 1
-        """
-    ).fetchone()
-
-    if snapshot is None:
-        raise RuntimeError(
-            f"No {direction} snapshot available"
-        )
-
-    members = conn.execute(
-        f"""
-        SELECT user_id
-        FROM {member_table}
-        WHERE snapshot_id = ?
-        """,
-        (snapshot["snapshot_id"],),
-    ).fetchall()
-
-    identities = {
-        str(row["user_id"])
-        for row in members
-    }
-
-    assert len(identities) == snapshot["retrieved_count"]
-
-    return dict(snapshot), identities
+from src.instagram_client import authenticate_existing_session
 
 
 def main():
 
-    conn = get_connection()
+    parser = argparse.ArgumentParser()
 
-    try:
+    parser.add_argument(
+        "user_ids",
+        nargs="+",
+        help="Instagram account IDs",
+    )
 
-        conn.execute("PRAGMA query_only = ON")
-        conn.execute("BEGIN")
+    args = parser.parse_args()
 
-        follower_snapshot, followers = (
-            load_latest_snapshot(
-                conn,
-                "followers",
-            )
-        )
+    user_ids = list(dict.fromkeys(args.user_ids))
 
-        following_snapshot, following = (
-            load_latest_snapshot(
-                conn,
-                "following",
-            )
-        )
+    if not all(user_id.isdigit() for user_id in user_ids):
+        raise ValueError("Numeric user IDs are required.")
 
-        mutual = followers & following
+    print("=" * 70)
+    print("MULTI-ACCOUNT RELATIONSHIP INSPECTION")
+    print("=" * 70)
 
-        follower_only = followers - following
+    client = authenticate_existing_session()
 
-        following_only = following - followers
+    if str(client.user_id) in user_ids:
+        raise ValueError("Cannot inspect your own relationship.")
 
-        live_audience = followers | following
+    relationships = client.user_friendships_v1(user_ids)
 
-        print("\n=== LIVE RELATIONSHIP RECONCILIATION ===")
+    returned_ids = set()
 
-        print("\n--- SNAPSHOT METADATA ---")
+    for relationship in relationships:
 
-        print(
-            f"Follower snapshot: "
-            f"{follower_snapshot['snapshot_id']}"
-        )
+        returned_ids.add(str(relationship.user_id))
 
-        print(
-            f"Follower snapshot completed: "
-            f"{follower_snapshot['completed_at']}"
-        )
+        print("\nRelationship response:")
 
-        print(
-            f"Following snapshot: "
-            f"{following_snapshot['snapshot_id']}"
-        )
+        print(json.dumps(
+            relationship.model_dump(mode="json"),
+            indent=2,
+        ))
 
-        print(
-            f"Following snapshot completed: "
-            f"{following_snapshot['completed_at']}"
-        )
+        print("Explicitly supplied fields:")
+        print(sorted(relationship.model_fields_set))
 
-        print("\n--- LIVE RELATIONSHIP COUNTS ---")
+    missing_ids = set(user_ids) - returned_ids
 
-        metrics = {
-            "Observed followers": len(followers),
-            "Observed following": len(following),
-            "Observed mutual": len(mutual),
-            "Follower-only observed": len(follower_only),
-            "Following-only observed": len(following_only),
-            "Unique live identities": len(live_audience),
-        }
+    print("\n" + "=" * 70)
+    print("LOOKUP SUMMARY")
+    print("=" * 70)
 
-        for label, count in metrics.items():
+    print(f"Requested accounts: {len(user_ids)}")
+    print(f"Returned relationships: {len(relationships)}")
+    print(f"Missing accounts: {len(missing_ids)}")
 
-            print(f"{label:<30} {count:>8}")
+    if missing_ids:
+        print(f"Missing IDs: {sorted(missing_ids)}")
 
-        # Retrieve the latest successful export batch.
-
-        batch = conn.execute(
-            """
-            SELECT MAX(batch_id)
-            FROM export_batches
-            WHERE status = 'SUCCESS'
-            """
-        ).fetchone()[0]
-
-        if batch is None:
-            raise RuntimeError(
-                "No successful export batch available"
-            )
-
-        export_rows = conn.execute(
-            """
-            SELECT
-                user_id,
-                is_follower,
-                is_following,
-                identity_status
-            FROM v_unified_relationships
-            WHERE batch_id = ?
-            """,
-            (batch,),
-        ).fetchall()
-
-        export_followers = {
-            str(row["user_id"])
-            for row in export_rows
-            if row["identity_status"] == "MATCHED"
-               and row["user_id"] is not None
-               and row["is_follower"] == 1
-        }
-
-        export_following = {
-            str(row["user_id"])
-            for row in export_rows
-            if row["identity_status"] == "MATCHED"
-               and row["user_id"] is not None
-               and row["is_following"] == 1
-        }
-
-        export_identities = (
-                export_followers | export_following
-        )
-
-        unresolved = sum(
-            row["identity_status"] != "MATCHED"
-            for row in export_rows
-        )
-
-        print("\n--- FOLLOWER RECONCILIATION ---")
-
-        print(
-            f"Export and live: "
-            f"{len(export_followers & followers)}"
-        )
-
-        print(
-            f"Export only: "
-            f"{len(export_followers - followers)}"
-        )
-
-        print(
-            f"Live only: "
-            f"{len(followers - export_followers)}"
-        )
-
-        print("\n--- FOLLOWING RECONCILIATION ---")
-
-        print(
-            f"Export and live: "
-            f"{len(export_following & following)}"
-        )
-
-        print(
-            f"Export only: "
-            f"{len(export_following - following)}"
-        )
-
-        print(
-            f"Live only: "
-            f"{len(following - export_following)}"
-        )
-
-        print("\n--- UNIFIED IDENTITY COVERAGE ---")
-
-        print(
-            f"Matched export identities: "
-            f"{len(export_identities)}"
-        )
-
-        print(
-            f"Unresolved export identities: "
-            f"{unresolved}"
-        )
-
-        print(
-            f"Export identities observed live: "
-            f"{len(export_identities & live_audience)}"
-        )
-
-        print(
-            f"Export identities not observed live: "
-            f"{len(export_identities - live_audience)}"
-        )
-
-        print(
-            f"Live identities absent from matched export: "
-            f"{len(live_audience - export_identities)}"
-        )
-
-        print(
-            f"Combined known stable identities: "
-            f"{len(export_identities | live_audience)}"
-        )
-
-        print("\n--- VALIDATION ---")
-
-        assert len(followers) == (
-                len(mutual) + len(follower_only)
-        )
-
-        assert len(following) == (
-                len(mutual) + len(following_only)
-        )
-
-        assert len(live_audience) == (
-                len(mutual)
-                + len(follower_only)
-                + len(following_only)
-        )
-
-        assert not follower_only & following_only
-
-        assert not mutual & follower_only
-
-        assert not mutual & following_only
-
-        print("Follower partition: PASS")
-        print("Following partition: PASS")
-        print("Audience cardinality: PASS")
-        print("Relationship exclusivity: PASS")
-
-        print("\nLive relationship reconciliation: PASS")
-
-    finally:
-
-        conn.close()
+    print("\nNo relationships modified.")
 
 
 if __name__ == "__main__":
+
     main()
