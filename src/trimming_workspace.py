@@ -1,9 +1,13 @@
-"""Read-only Streamlit audience trimming workspace."""
+"""Streamlit audience trimming workspace."""
 import hashlib
 import json
 from math import ceil
 from urllib.parse import quote
 
+from contextlib import closing
+from src.trimming_orchestration import execute_confirmed_actions
+from src.instagram_client import authenticate_existing_session
+from src.trimming_execution import ExecutionStatus
 import streamlit as st
 import plotly.graph_objects as go
 
@@ -19,6 +23,9 @@ from src.trimming_batch import (
 
 from src.trimming_manifest import create_trimming_manifest, serialize_manifest
 from src.trimming_validation import validate_trimming_batch, confirm_trimming_batch
+from src.action_history_workspace import (
+    render_action_history_workspace,
+)
 
 NEON_MAGENTA = "#D946EF"
 ELECTRIC_CYAN = "#22D3EE"
@@ -328,7 +335,9 @@ def render_batch_validation(selected, policy, manifest, prefix):
         st.session_state[confirmation_key] = fingerprint
     if can_confirm and st.session_state.get(confirmation_key) == fingerprint:
         st.success(f"{result.selected_count} accounts confirmed for local dry-run review.")
-    st.caption("Confirmation is local only. No Instagram actions are authorized or performed.")
+    st.caption("Local confirmation alone does not authorize Instagram actions.")
+    if can_confirm and st.session_state.get(confirmation_key) == fingerprint:
+        render_execution_controls(manifest, policy, prefix)
 
 
 def render_proposed_batch(evaluated, ranked, policy, columns, prefix):
@@ -366,7 +375,7 @@ def render_proposed_batch(evaluated, ranked, policy, columns, prefix):
     st.caption("CSV exports the entire proposed batch, not just selected accounts. Private local preview. Projections refer to evaluated records, not confirmed live relationship counts. Batch numbering can change when data, parameters or exclusions change.")
 
 
-def render_trimming_workspace():
+def render_trimming_controls():
     st.header("Audience Trimmer")
     st.caption("Quality of connection over quantity. Audience curation, not audience judgment.")
     operation = st.radio("Trimming operation", list(TrimOperation), format_func=lambda v: OPERATION_LABELS[v],
@@ -382,7 +391,10 @@ def render_trimming_workspace():
     else:
         st.markdown("#### Relationship-Based Following Trimming")
         st.caption("Identify unfollow candidates using relationship membership, connection age and account protections.")
-    st.info("Preview only. No Instagram relationships or saved review decisions are modified.")
+    st.info("Preview and review are read-only. Live changes require separate execution confirmation.")
+    if st.session_state.get("trim_execution_report"):
+        st.write("Last execution results")
+        st.dataframe(st.session_state["trim_execution_report"], hide_index=True)
     try:
         policy = render_trimming_parameters(operation, prefix)
         if policy is None:
@@ -400,3 +412,59 @@ def render_trimming_workspace():
         invalidate_selection(prefix)
         return
     render_proposed_batch(evaluated, ranked, policy, columns, prefix)
+
+def render_trimming_workspace():
+
+    render_trimming_controls()
+
+    st.divider()
+
+    with st.expander(
+            "Relationship Action History",
+            expanded=False,
+    ):
+
+        render_action_history_workspace()
+
+
+def render_execution_controls(manifest, policy, prefix):
+    st.subheader("Execute confirmed selection")
+    st.warning("Live changes may be irreversible. The unofficial Instagram API may restrict your account. Stop on errors; do not retry uncertain outcomes.")
+    fingerprint = manifest["manifest_fingerprint"]
+    names = {a["user_id"]: a["username"] for a in manifest["accounts"]}
+    key = f"{prefix}_execute_{fingerprint}"
+    # Require a successful single-account API action before offering a batch.
+    modes = ["Single account"]
+    if st.session_state.get("trim_single_verified", False):
+        modes.append("Entire confirmed selection")
+    mode = st.radio("Execution scope", modes, key=f"{key}_mode")
+    if mode == "Single account":
+        uid = st.selectbox("Account to modify", list(names), format_func=lambda v: names[v], key=f"{key}_account")
+        ids = [uid]
+    else:
+        ids = list(names)
+    scope = hashlib.sha256(json.dumps(ids).encode()).hexdigest()[:16]
+    verb = "Remove followers" if policy.operation == TrimOperation.REMOVE_FOLLOWERS else "Unfollow accounts"
+    st.write(f"**{verb}: {len(ids)} account(s)**")
+    st.write(", ".join(names[uid] for uid in ids))
+    consent = st.checkbox("I authorize these live changes and accept incomplete coverage, engagement evidence and reciprocal membership warnings.", key=f"{key}_{scope}_consent")
+    if st.button(f"Execute {len(ids)} live action(s)", disabled=not consent, key=f"{key}_{scope}_run"):
+        report = []
+        try:
+            client = authenticate_existing_session()
+            with closing(execute_confirmed_actions(client, manifest, policy, ids,
+                                                   expected_owner_id="1489534", confirmed_manifest_fingerprint=fingerprint,
+                                                   confirmed_user_ids=ids, warnings_acknowledged=consent)) as outcomes:
+                for recorded in outcomes:
+                    result = recorded.result
+                    report.append({"Username": names[result.user_id], "Outcome": result.status.value,
+                                   "Details": result.message, "Action ID": recorded.action_id})
+                    if len(ids) == 1 and result.status == ExecutionStatus.COMPLETED:
+                        st.session_state["trim_single_verified"] = True
+        except Exception as exc:
+            report.append({"Outcome": "STOPPED", "Details": str(exc)})
+        finally:
+            st.session_state["trim_execution_report"] = report
+            invalidate_selection(prefix)
+            st.cache_data.clear()
+        st.rerun()

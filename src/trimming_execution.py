@@ -43,6 +43,7 @@ class ExecutionResult:
     after: RelationshipState | None = None
     action_attempted: bool = False
     api_reported_success: bool | None = None
+    verified_at: str | None = None
 
 
 def utc_now() -> str:
@@ -53,13 +54,11 @@ def utc_now() -> str:
 def normalize_user_id(user_id: str) -> str:
 
     if not isinstance(user_id, str):
-
         raise TypeError("User ID must be a string")
 
     user_id = user_id.strip()
 
     if not user_id.isascii() or not user_id.isdigit():
-
         raise ValueError("A numeric user ID is required")
 
     return user_id
@@ -169,6 +168,7 @@ def execute_relationship_action(
     after = None
     action_attempted = False
     api_reported_success = None
+    verified_at = None
 
     def result(status, message):
 
@@ -183,6 +183,7 @@ def execute_relationship_action(
             after=after,
             action_attempted=action_attempted,
             api_reported_success=api_reported_success,
+            verified_at=verified_at,
         )
 
     # --------------------------------------------------
@@ -228,6 +229,8 @@ def execute_relationship_action(
             user_id,
         )
 
+        verified_at = utc_now()
+
     except Exception as exc:
 
         return result(
@@ -252,6 +255,11 @@ def execute_relationship_action(
     # --------------------------------------------------
     # EXECUTE ONE ACTION
     # --------------------------------------------------
+
+    # Pre-action evidence cannot verify a post-action state.
+    # Clear the verification timestamp before modification.
+
+    verified_at = None
 
     try:
 
@@ -281,12 +289,16 @@ def execute_relationship_action(
     # INDEPENDENT POST-ACTION VERIFICATION
     # --------------------------------------------------
 
+    verified_at = None
+
     try:
 
         after = read_relationship(
             client,
             user_id,
         )
+
+        verified_at = utc_now()
 
     except Exception as exc:
 
