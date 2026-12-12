@@ -1,4 +1,5 @@
 import streamlit as st
+from src.trimming_workspace import render_trimming_workspace
 import plotly.graph_objects as go
 import pandas as pd
 
@@ -2226,6 +2227,7 @@ def main():
         review_tab,
         relationship_tab,
         following_tab,
+        trimming_tab,
     ) = st.tabs(
         [
             "Audience Overview",
@@ -2233,6 +2235,7 @@ def main():
             "Review Studio",
             "Relationship Management",
             "Following Management",
+            "Audience Trimmer",
         ]
     )
 
@@ -2266,6 +2269,9 @@ def main():
 
     with following_tab:
         render_following_management()
+
+    with trimming_tab:
+        render_trimming_workspace()
 
     st.divider()
 

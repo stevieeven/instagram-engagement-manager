@@ -11,3 +11,7 @@ reports/
 *.db-shm
 # Local backup files
 *.bak
+# Local development and diagnostic scripts
+/inspect_single_action.py
+/inspect_trimming_batch.py
+/record_manual_removal.py
